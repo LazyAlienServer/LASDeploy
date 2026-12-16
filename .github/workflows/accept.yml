@@ -42,12 +42,26 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/assets"
           docker load -i laslog-*.tar.gz
-          image=$(python3 -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1],"rb"))["laslog"]["image_id"])' "$GITHUB_WORKSPACE/versions/candidate.toml")
+          version=$(python3 -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1],"rb"))["laslog"]["version"])' "$GITHUB_WORKSPACE/versions/candidate.toml")
+          image=$(docker image inspect --format '{{.Id}}' "laslog:$version")
           cid=$(docker create --network none "$image")
           trap 'docker rm -v "$cid" >/dev/null' EXIT
           target=$(docker inspect --format '{{index .Config.Labels "org.laslog.jar.sha256"}}' "$cid")
           docker cp "$cid:/opt/laslog/application.jar" "$RUNNER_TEMP/application.jar"
           printf '%s  %s\n' "$target" "$RUNNER_TEMP/application.jar" | sha256sum -c --strict
+          cd "$GITHUB_WORKSPACE"
+          python3 -B - "$image" "$target" <<'PY'
+          import sys
+          from pathlib import Path
+          from os import environ
+          from scripts.website import check_image_archive
+          import tomllib
+          cfg = tomllib.loads(Path('versions/candidate.toml').read_text())['laslog']
+          archive, = Path(environ['RUNNER_TEMP'], 'assets').glob('laslog-*.tar.gz')
+          tag, oci = check_image_archive(archive, {'image_id': cfg['image_id'], 'jar_sha256': sys.argv[2]})
+          if tag != 'laslog:' + cfg['version'] or sys.argv[1] not in (cfg['image_id'], oci):
+              raise SystemExit('Loaded image is not the verified archive')
+          PY
       - name: Install on an empty cluster and exercise the HTTPS gateway
         env:
           OWNER_ALLOWED: ${{ vars.ALLOW_ISOLATED_SSO }}
