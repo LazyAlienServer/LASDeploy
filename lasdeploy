@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Offline-first installation entry point. Requires Python 3.11+; no daemon."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tomllib
+from zipfile import BadZipFile
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent / 'scripts'))
+
+import identity
+import monitoring
+import operations
+import plugin
+import settings
+import website
+from catalog import LOCK, ROLES, verified
+from common import outside_git, require, write_file
+
+MODULES = {'sso': identity, 'laslog': website, 'monitoring': monitoring, 'plugin': plugin}
+
+
+def parser():
+    cli = argparse.ArgumentParser(description='LASDeploy · 单实例、可分机的本地安装工具', allow_abbrev=False)
+    cli.add_argument('--site', type=Path, default=Path('site.toml'), help='站点 TOML（默认 当前目录/site.toml）')
+    cli.add_argument('--assets', type=Path, default=Path('artifacts'), help='已核准的离线制品目录')
+    commands = cli.add_subparsers(dest='command', required=True)
+    init = commands.add_parser('init', help='新建站点配置，不覆盖')
+    init.add_argument('--sso-domain')
+    init.add_argument('--laslog-domain')
+    validate = commands.add_parser('validate', help='检查站点；--role 只核验本机所需制品')
+    validate.add_argument('--role', choices=ROLES)
+    validate.add_argument('--site-only', action='store_true')
+    commands.add_parser('plan', help='只读显示部署拓扑和登记地址')
+    for verb, names in [('install', ['sso', 'laslog', 'monitoring']), ('configure', ['plugin'])]:
+        actions = commands.add_parser(verb).add_subparsers(dest='role', required=True)
+        for name in names:
+            sub = actions.add_parser(name, allow_abbrev=False)
+            sub.add_argument('--root', type=Path, required=True, help='新建本角色私有目录的绝对路径')
+            if name != 'plugin':
+                MODULES[name].add_options(sub)
+    check = commands.add_parser('doctor', help='按角色检查已安装目录')
+    check.add_argument('role', choices=ROLES)
+    check.add_argument('--root', type=Path, required=True)
+    check.add_argument('--velocity', type=Path, help='官方 Velocity JAR，仅插件角色')
+    check.add_argument('--limbo', type=Path, help='已安装的 LimboAPI JAR，仅插件角色')
+    operations.add_commands(commands)
+    return cli
+
+
+def receipt(role, site):
+    # Do not invalidate an installed service when unrelated roles are toggled.
+    sections = {'sso': ['sso', 'laslog', 'session'], 'laslog': ['sso', 'laslog', 'session', 'minecraft'],
+                'plugin': ['laslog', 'minecraft'], 'monitoring': ['sso', 'laslog', 'monitoring']}
+    return {'suite': LOCK['suite'], 'role': role, 'site': site['site']['name'],
+            'settings': {key: site[key] for key in sections[role]},
+            'sha256': {key: LOCK['assets'][key]['sha256'] for key in ROLES[role]}}
+
+
+def deploy(args, site):
+    root, role = args.root, args.role
+    outside_git(root)
+    require(sys.platform == 'linux' or role == 'plugin', '该角色需要原生 Linux 文件系统。')
+    if os.name == 'posix':
+        require(re.fullmatch(r'/[A-Za-z0-9_./-]+', str(root)), '安装路径只允许字母、数字和 / . _ -。')
+    stamp = root / 'installation.json'
+    args.image_id = LOCK['laslog']['image_id']
+    module = MODULES[role]
+    if args.command == 'doctor':
+        require(role == 'plugin' or not (args.limbo or args.velocity), '代理依赖只适用于插件检查。')
+        if os.name == 'posix':
+            require(root.stat().st_uid == os.geteuid() and stat.S_IMODE(root.stat().st_mode) == 0o700,
+                    '请使用安装账号和 0700 的角色目录。')
+        require(not stamp.is_symlink() and json.loads(stamp.read_bytes()) == receipt(role, site),
+                '安装记录、角色或站点配置不一致；不要重新初始化。')
+        module.doctor(args, site, root)
+        return
+    require(not root.exists() and not root.is_symlink() and root.parent.is_dir(),
+            '请指定尚不存在的目录，并先创建其受保护的父目录。')
+    inputs = verified(args.assets.resolve(), role)
+    root.mkdir(mode=0o700)
+    try:
+        module.install(args, site, inputs, root)
+        write_file(stamp, json.dumps(receipt(role, site), indent=2) + '\n')
+    except BaseException:
+        # Only the exclusive new staging directory is ours. Never roll back an operator database.
+        shutil.rmtree(root)
+        raise
+    print(f'{role} 文件已安装到 {root}，未启动进程或开放入口。')
+
+
+def main():
+    os.umask(0o077)
+    args = parser().parse_args()
+    if args.command == 'init':
+        settings.initialize(args)
+        return
+    site = settings.load(args.site)
+    if getattr(args, 'role', None):
+        require(args.role in settings.roles(site), '该角色未在站点配置中启用。')
+    if args.command == 'plan':
+        settings.plan(site)
+    elif args.command == 'validate':
+        require(not (args.site_only and args.role), '--site-only 与 --role 不可同时使用。')
+        if not args.site_only:
+            files = verified(args.assets, args.role)
+            print(f"{LOCK['suite']}：{len(files)} 项制品摘要与版本核对通过。")
+        print('站点配置有效；不代表线上登记、可达性或生产验收。')
+    elif args.command in ('install', 'configure', 'doctor'):
+        deploy(args, site)
+    else:
+        operations.execute(args, site)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except FileExistsError:
+        sys.exit('停止：目标已存在，不覆盖。')
+    except tomllib.TOMLDecodeError:
+        sys.exit('停止：请检查站点 TOML 语法和重复键。')
+    except (OSError, BadZipFile, KeyError, json.JSONDecodeError, UnicodeError, subprocess.SubprocessError):
+        sys.exit('停止：请检查输入文件、权限、依赖及前一步的诊断；不输出私有参数。')
+    except ValueError as error:
+        sys.exit(f'停止：{error}')

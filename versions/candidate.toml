@@ -1,0 +1,81 @@
+suite = "0.1.0-rc.2-local.1"
+channel = "local-candidate"
+production_approved = false
+acceptance = ["offline-sso-config", "synthetic-handoff", "postgres-18.4-v88", "laslog-image-restart", "nginx-https", "stock-double-build"]
+not_verified = ["live-sso-login", "live-game", "full-suite-upgrade", "production-restore"]
+
+[sso]
+version = "0.1.0-rc.3"
+commit = "f54473ac178d05adbbb4bd2bd092b8c7dd9103d4"
+schema = 20
+sdk = "0.1.0-rc.3"
+starter_sha256 = "453cae09ecae9a309a053d0f416824112b573e050766f85da78d469459ecbc21"
+# Release scan evidence only. Target hosts build from the pinned ZIP and must review their own images.
+reviewed_image = "sha256:5e4026c7fb80c6a2c4bcc153f95ac25fc3a9d7074bc6d951195255df00ae631a"
+verification = "https://github.com/LazyAlienServer/LASSO/releases/download/v0.1.0-rc.3/verification-0.1.0-rc.3.json"
+verification_sha256 = "6f3d3497489f882ae0f9096f8ee5414e6e9449ba9e696e546c3749de831aa5f2"
+
+[laslog]
+version = "0.1.0-rc.2"
+commit = "160a42d61d05a42cc158391e0ebfc7b98a417895"
+schema = 88
+ledger_format = 3
+image_id = "sha256:7177c9c22e16bae222a243aabf821a804a50c0adcf50fc3c554f89827d1f0e32"
+
+[plugin]
+version = "1.1.0-rc.2"
+commit = "536c3b4cc8564cf52481063aeedaa861e9b4e6a0"
+format = 1
+
+[runtime]
+postgres = "18.4"
+java = 21
+velocity_java = 25
+velocity = "4.1.0-build.22"
+velocity_sha256 = "bff15036c6a43f0db66600ee405407aa71e95fbf05d692e35e8ab364c7c9083d"
+limbo_url = "https://cdn.modrinth.com/data/TZOteSf2/versions/aVJOZwdS/limboapi-1.1.27-SNAPSHOT.jar"
+limbo_sha256 = "1011bd362a6e9c3de5e6a2d7f8e59065f2c6ee7c99d09318f8dd713e89e01a18"
+
+# Approved for input checks and manual migration planning only, not unattended upgrade.
+[previous.laslog]
+version = "0.1.0-rc.1"
+url = "https://github.com/LazyAlienServer/LASLOG/releases/download/v0.1.0-rc.1/laslog-0.1.0-rc.1.zip"
+sha256 = "595198861dec51564075bece55047121db2a560aa5196ffe5f51ae079aad60a1"
+[previous.plugin]
+version = "1.1.0-rc.1"
+url = "https://github.com/LazyAlienServer/LASVCPlugin/releases/download/v1.1.0-rc.1/LASVCPlugin-1.1.0-rc.1-stock-all.jar"
+sha256 = "9f881818f6dfb03c820645c3f703869f1ad9645410a2e2ea314723afaedd80b3"
+
+# No public download URLs exist for the local RC2 builds. Never substitute the published RC1 bytes.
+[assets.sso]
+file = "las-sso-0.1.0-rc.3.zip"
+sha256 = "9e3321bdc6c1c21205dce1dfd924b8df99310534957690ca4b9bdf905203bdc3"
+url = "https://github.com/LazyAlienServer/LASSO/releases/download/v0.1.0-rc.3/las-sso-0.1.0-rc.3.zip"
+[assets.sdk]
+file = "las-sso-sdk-0.1.0-rc.3.zip"
+sha256 = "b52f697bbc310a510d1bb4e51ab03e2a54a7a162750bcfe49829781c54113527"
+url = "https://github.com/LazyAlienServer/LASSO/releases/download/v0.1.0-rc.3/las-sso-sdk-0.1.0-rc.3.zip"
+[assets.prepare]
+file = "sso_rc3_prepare.py"
+sha256 = "a265757117820ee8f5daf37f91ea8f6fa19743cf88e7c9d1d36ad6f4a67f6df6"
+[assets.registration]
+file = "laslog_registration.py"
+sha256 = "c408cfbace9b46446d39ad14f1160d4cbee49967a10f66810f9bfe73b20d5d8f"
+[assets.laslog]
+file = "laslog-0.1.0-rc.2.zip"
+sha256 = "d92e2333918ea5248b714f31e34a9355e51922fe3688d4bafb77f41d6001e6e0"
+[assets.image]
+file = "laslog-0.1.0-rc.2-local.tar.gz"
+sha256 = "eb95a2efc20de44a182e96a70a7b684e342a19384735fb85e84dea0f799174d2"
+[assets.web]
+file = "laslog-web-0.1.0-rc.2.zip"
+sha256 = "10f95af563ddf00420f9c2dd7ceafe9843bf6bf5a8bad6e1741771eb97eabd61"
+[assets.plugin]
+file = "LASVCPlugin-1.1.0-rc.2-stock-all.jar"
+sha256 = "c787f87a45516453f9fc4ae5b8ff5514567ddcb8c08961638e61c1d34d60a8c8"
+[assets.properties]
+file = "gateway.properties.example"
+sha256 = "bd239fd0f4a24ee661e9402b5f8a04205b3a1e9c56c34dcd57c3344a373fa5d7"
+[assets.plugin_info]
+file = "version.json"
+sha256 = "7cfc83a26ef3d3d84f7999367e1e6e29800ba677ce9865601a68bb7599d83cc2"

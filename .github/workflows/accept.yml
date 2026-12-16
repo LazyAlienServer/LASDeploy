@@ -1,0 +1,144 @@
+name: Verify LAS combination
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths: ['versions/**', 'ci/**', 'scripts/**', 'config/**', 'lasdeploy', '.github/workflows/accept.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: accept-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      suite: ${{ steps.bundle.outputs.suite }}
+      prerelease: ${{ steps.bundle.outputs.prerelease }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      artifact-digest: ${{ steps.upload.outputs.artifact-digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Resolve the exact published tags, proofs, bytes and SDK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -B ci/releases.py fetch --assets "$RUNNER_TEMP/assets" --runtime "$RUNNER_TEMP/runtime"
+      - name: Verify the actual image JAR, not just the Docker archive label
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/assets"
+          docker load -i laslog-*.tar.gz
+          image=$(python3 -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1],"rb"))["laslog"]["image_id"])' "$GITHUB_WORKSPACE/versions/candidate.toml")
+          cid=$(docker create --network none "$image")
+          trap 'docker rm -v "$cid" >/dev/null' EXIT
+          target=$(docker inspect --format '{{index .Config.Labels "org.laslog.jar.sha256"}}' "$cid")
+          docker cp "$cid:/opt/laslog/application.jar" "$RUNNER_TEMP/application.jar"
+          printf '%s  %s\n' "$target" "$RUNNER_TEMP/application.jar" | sha256sum -c --strict
+      - name: Install on an empty cluster and exercise the HTTPS gateway
+        env:
+          OWNER_ALLOWED: ${{ vars.ALLOW_ISOLATED_SSO }}
+        run: |
+          set -euo pipefail
+          target=installation
+          federation=off
+          if [[ $GITHUB_REF == refs/heads/main ]]; then
+            test "$OWNER_ALLOWED" = true || { echo 'SSO owner opt-in ALLOW_ISOLATED_SSO=true required for promotion.'; exit 1; }
+            target=browser
+            federation=approved
+          fi
+          docker build --target "$target" -t las-acceptance - <ci/Dockerfile
+          cid=$(docker create --init --network none --cap-drop ALL --security-opt no-new-privileges \
+            --sysctl net.ipv4.ip_unprivileged_port_start=0 --shm-size=512m \
+            --add-host community.ci.invalid:127.0.0.1 --add-host identity.ci.invalid:127.0.0.2 \
+            -v "$PWD:/tool:ro" -v "$RUNNER_TEMP/assets:/assets:ro" -v "$RUNNER_TEMP/runtime:/runtime:ro" \
+            -e LAS_CI_FEDERATION="$federation" las-acceptance)
+          trap 'docker rm -fv "$cid" >/dev/null' EXIT
+          docker start -a "$cid"
+          test "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" = 0
+          docker cp "$cid:/out/acceptance.json" "$RUNNER_TEMP/acceptance.json"
+          cat "$RUNNER_TEMP/acceptance.json" >> "$GITHUB_STEP_SUMMARY"
+      - name: Package only the verified bytes
+        if: github.ref == 'refs/heads/main'
+        id: bundle
+        run: |
+          python3 -B ci/bundle.py --assets "$RUNNER_TEMP/assets" --report "$RUNNER_TEMP/acceptance.json" --output delivery
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.bundle.outputs.suite != ''
+        id: upload
+        with:
+          name: recommended-${{ steps.bundle.outputs.suite }}
+          path: delivery/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+      - if: failure()
+        run: echo 'Candidate rejected. See failed step above. No recommended Release was changed.' >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    needs: verify
+    if: github.ref == 'refs/heads/main' && needs.verify.outputs.suite != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment: ${{ needs.verify.outputs.prerelease == 'true' && 'prerelease' || 'production-release' }}
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SUITE: ${{ needs.verify.outputs.suite }}
+      PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+    steps:
+      - name: Require recorded human approval for a stable recommendation
+        if: env.PRERELEASE != 'true'
+        env:
+          REQUESTER: ${{ github.triggering_actor }}
+        run: |
+          set -euo pipefail
+          test "$PRERELEASE" = false
+          repo="repos/$GITHUB_REPOSITORY"
+          id=$(gh api "$repo/environments/production-release" | jq -er 'select(any(.protection_rules[]?; .type == "required_reviewers" and (.reviewers | length) > 0)) | .id | numbers')
+          gh api "$repo/actions/runs/$GITHUB_RUN_ID/approvals" | jq -e --argjson id "$id" --arg actor "$GITHUB_ACTOR" --arg trigger "$REQUESTER" '
+            any(.[]; .state=="approved" and .user.type=="User" and .user.login!=$actor and .user.login!=$trigger
+            and any(.environments[]; .id==$id and .name=="production-release"))' >/dev/null
+      - name: Publish one immutable recommendation and matching installer
+        env:
+          ARTIFACT_ID: ${{ needs.verify.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ needs.verify.outputs.artifact-digest }}
+        run: |
+          set -euo pipefail
+          [[ "$SUITE" =~ ^set-[0-9a-f]{16}$ && "$PRERELEASE" =~ ^(true|false)$ ]]
+          repo="repos/$GITHUB_REPOSITORY"
+          tag="las-$SUITE-${GITHUB_SHA:0:12}"
+          gh api "$repo/actions/artifacts/$ARTIFACT_ID/zip" > delivery.zip
+          printf '%s  delivery.zip\n' "${ARTIFACT_DIGEST#sha256:}" | sha256sum -c --strict
+          package="LASDeploy-$SUITE-offline.zip"
+          unzip -q delivery.zip "$package" recommended.toml acceptance.json SHA256SUMS
+          sha256sum "$package" acceptance.json recommended.toml | cmp SHA256SUMS -
+          test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          prior=$(gh api --paginate "$repo/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq "$tag" <<<"$prior"; then echo 'Release or draft exists; not replacing it.'; exit 1; fi
+          test "$(gh api "$repo/git/matching-refs/tags/$tag" --jq 'length')" = 0
+          id=$(gh api "$repo/releases" -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" -f name="$tag" \
+            -f body="Exact recommended inputs: recommended.toml. Verify SHA256SUMS before installation. Acceptance: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. Not production deployment approval." \
+            -F prerelease="$PRERELEASE" -F draft=true --jq .id)
+          files=("$package" recommended.toml acceptance.json SHA256SUMS)
+          for file in "${files[@]}"; do
+            curl -fsS --proto '=https' -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/octet-stream' \
+              --data-binary "@$file" -o /dev/null "https://uploads.github.com/$repo/releases/$id/assets?name=$file"
+          done
+          actual=$(gh api "$repo/releases/$id/assets" --jq '.[] | select(.state=="uploaded") | "\(.digest|ltrimstr("sha256:"))  \(.name)"' | LC_ALL=C sort)
+          test "$actual" = "$(sha256sum "${files[@]}" | LC_ALL=C sort)"
+          test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          gh api -X PATCH "$repo/releases/$id" -F draft=false --jq .html_url

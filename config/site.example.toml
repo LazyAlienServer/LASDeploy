@@ -1,0 +1,26 @@
+# 只填非秘密信息；认证材料与数据库密码绝不写在这里。
+[site]
+name = "las"
+
+[sso]
+domain = "sso.example.org"
+
+[laslog]
+domain = "community.example.org"
+
+[session]
+idle_days = 14
+absolute_days = 30
+
+[minecraft]
+enabled = false
+activity = false
+# 空值使用固定 LimboAPI；外部等候服填写 Velocity 中区分大小写的注册名。
+waiting_server = ""
+
+[monitoring]
+enabled = false
+
+[backup]
+enabled = true
+retention_days = 30

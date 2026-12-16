@@ -1,0 +1,98 @@
+name: Check component Releases
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+    inputs:
+      component:
+        type: choice
+        options: [all, sso, laslog, plugin]
+        default: all
+      include_rc:
+        description: Consider pre-releases even for stable components
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+concurrency:
+  group: propose-release-update
+  cancel-in-progress: false
+
+jobs:
+  discover:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    outputs:
+      change: ${{ steps.pin.outputs.change }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMPONENT: ${{ inputs.component || 'all' }}
+          INCLUDE_RC: ${{ inputs.include_rc }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ $INCLUDE_RC == true ]]; then args+=(--include-rc); fi
+          python3 -B ci/releases.py discover --component "$COMPONENT" "${args[@]}" --output proposal.toml
+          if [[ -s proposal.toml ]]; then
+            echo "change=$(sha256sum proposal.toml | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.pin.outputs.change != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: proposal
+          path: proposal.toml
+          if-no-files-found: error
+          retention-days: 3
+
+  propose:
+    needs: discover
+    if: needs.discover.outputs.change != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: proposal
+      - name: Open a content-addressed proposal without modifying main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANGE: ${{ needs.discover.outputs.change }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s  proposal.toml\n' "$CHANGE" | sha256sum -c --strict
+          repo="repos/$GITHUB_REPOSITORY"
+          branch="automation/releases-${CHANGE:0:16}"
+          file=versions/candidate.toml
+          title="Update LAS component releases (${CHANGE:0:12})"
+          test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          previous=$(gh api -X GET "$repo/pulls" -f state=all -f head="$GITHUB_REPOSITORY_OWNER:$branch" --jq '.[0].html_url // empty')
+          if [[ -n "$previous" ]]; then echo "Proposal already handled: $previous"; exit 0; fi
+          refs=$(gh api "$repo/git/matching-refs/heads/$branch" --jq 'length')
+          if [[ $refs == 0 ]]; then
+            gh api "$repo/git/refs" -f ref="refs/heads/$branch" -f sha="$GITHUB_SHA" --silent
+          fi
+          tip=$(gh api "$repo/git/ref/heads/$branch" --jq .object.sha)
+          if [[ $tip == "$GITHUB_SHA" ]]; then
+            blob=$(gh api "$repo/contents/$file?ref=$GITHUB_SHA" --jq .sha)
+            gh api -X PUT "$repo/contents/$file" -f branch="$branch" -f message="$title" -f sha="$blob" \
+              -f content="$(base64 -w0 proposal.toml)" --silent
+          fi
+          gh api "$repo/compare/$GITHUB_SHA...$branch" | jq -e --arg path "$file" \
+            '.ahead_by == 1 and .behind_by == 0 and [.files[].filename] == [$path]' >/dev/null
+          gh api "$repo/contents/$file?ref=$branch" --jq .content | base64 -d | cmp proposal.toml -
+          gh api "$repo/pulls" -f base=main -f head="$branch" -f title="$title" \
+            -f body="Pin published bytes only. Review the version and digest changes. This is not a recommendation. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .html_url
+          # Push/PR events created with GITHUB_TOKEN may not start workflows; dispatch explicitly.
+          gh workflow run accept.yml -R "$GITHUB_REPOSITORY" --ref "$branch"
