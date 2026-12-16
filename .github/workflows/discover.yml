@@ -1,5 +1,7 @@
 name: Check component Releases
 on:
+  push:
+    branches: [main]
   schedule:
     - cron: '17 4 * * *'
   workflow_dispatch:
@@ -21,7 +23,7 @@ concurrency:
 
 jobs:
   discover:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'push' || github.event.created)
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     outputs:
@@ -58,13 +60,12 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write
-      pull-requests: write
-      actions: write
+      pull-requests: read
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: proposal
-      - name: Open a content-addressed proposal without modifying main
+      - name: Prepare a candidate branch for maintainer review
         env:
           GH_TOKEN: ${{ github.token }}
           CHANGE: ${{ needs.discover.outputs.change }}
@@ -78,7 +79,10 @@ jobs:
           title="Update LAS component releases (${CHANGE:0:12})"
           test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
           previous=$(gh api -X GET "$repo/pulls" -f state=all -f head="$GITHUB_REPOSITORY_OWNER:$branch" --jq '.[0].html_url // empty')
-          if [[ -n "$previous" ]]; then echo "Proposal already handled: $previous"; exit 0; fi
+          if [[ -n "$previous" ]]; then
+            echo "Existing proposal: $previous" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           refs=$(gh api "$repo/git/matching-refs/heads/$branch" --jq 'length')
           if [[ $refs == 0 ]]; then
             gh api "$repo/git/refs" -f ref="refs/heads/$branch" -f sha="$GITHUB_SHA" --silent
@@ -92,7 +96,8 @@ jobs:
           gh api "$repo/compare/$GITHUB_SHA...$branch" | jq -e --arg path "$file" \
             '.ahead_by == 1 and .behind_by == 0 and [.files[].filename] == [$path]' >/dev/null
           gh api "$repo/contents/$file?ref=$branch" --jq .content | base64 -d | cmp proposal.toml -
-          gh api "$repo/pulls" -f base=main -f head="$branch" -f title="$title" \
-            -f body="Pin published bytes only. Review the version and digest changes. This is not a recommendation. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .html_url
-          # Push/PR events created with GITHUB_TOKEN may not start workflows; dispatch explicitly.
-          gh workflow run accept.yml -R "$GITHUB_REPOSITORY" --ref "$branch"
+          {
+            echo "### $title"
+            echo "[Review and open a pull request]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$branch?expand=1)"
+            echo "Check the versions and digests. Opening the PR starts isolated verification; this branch is not a recommendation."
+          } >> "$GITHUB_STEP_SUMMARY"

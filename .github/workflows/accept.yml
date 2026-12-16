@@ -18,6 +18,8 @@ defaults:
 
 jobs:
   verify:
+    # Repository creation seeds a local-only manifest. Never promote a newly created branch.
+    if: github.event_name != 'push' || !github.event.created
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     outputs:
