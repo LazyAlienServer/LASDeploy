@@ -114,7 +114,9 @@ ld restore laslog --plan
 
 ## 维护者：如何更新一个组件
 
-1. **在该组件仓库独立发布。** 不需要修改其他仓库。`Check component Releases` 每天 04:17 UTC 检查公开发行，也可在 Actions 手动选择一个组件。只取高于当前锁的规范版本；首次允许同版公开制品取代本地候选，不降级补缺。已经稳定的组件默认不跟踪 RC。首次需要 LASLOG、插件同时具备新版发布附件。
-2. **从工作流摘要发起 PR。** 有更新时，工作流只在本仓库生成候选分支。维护者在运行摘要中点击 `Review and open a pull request`，核对来源提交、资产摘要、数据库版本和已审升级来源，再创建 PR 触发 `Verify LAS combination`。SDK 按 LASLOG 实际嵌入版本核对，不跟着 SSO 服务端升级；插件声明的 LASLOG 版本是联调基线。登录、网关配置格式、监控模板或存储约定改变时先适配，再通过验收。不要重发同名附件。
-3. **合并不等于推荐。** PR 检查指定制品、空库安装、网站健康和官方 Velocity 通过网站 HTTPS 发现端点。合入 `main` 后才允许在一次性断网容器运行公开 SSO 包，使用合成登记和临时账号验证 Chromium 登录、两个独立会话、设备撤销、同步回执和退出。只在通过后发布同一批制品及报告。失败保留上次 Release，查 Actions 的失败步骤；已有同名草稿须先人工核对，流程不覆盖。没有验证实际玩家转服、生产恢复和站点上线。
-4. **仓库只需配置一次。** 保护默认分支 `main` 与发布标签，不需要允许 Actions 创建或批准 PR，也不需要跨仓写令牌。身份负责人同意在隔离 CI 使用公开发行包后，设置仓库变量 `ALLOW_ISOLATED_SSO=true`；缺少授权不会生成推荐。正式版需预设 `production-release` 环境、必需审核人和禁止自审，由非触发者批准。推荐版本不代表允许部署生产。
+1. **检查发行。** 组件独立发布，不必修改其他仓库。每天 04:17 UTC 自动检查；手动时打开 [Check component Releases](https://github.com/LazyAlienServer/LASDeploy/actions/workflows/discover.yml) → **Run workflow**，分支选 `main`，选择 `all`、`sso`、`laslog` 或 `plugin`。只有从稳定版试用 RC 才需要勾选 `include_rc`。不降级、不重发同名附件；没有更新不会发布。
+2. **创建或查看 PR。** 从运行摘要里的链接核对版本、来源提交、摘要和迁移要求，点击 `Review and open a pull request`。已有提案直接打开原 PR。SDK 以 LASLOG 内嵌版本为准；插件声明的 LASLOG 版本是联调基线。
+3. **合并前验收。** [Verify LAS combination](https://github.com/LazyAlienServer/LASDeploy/actions/workflows/accept.yml) 验证真实制品、空库安装、HTTPS 网站和 Velocity 端点发现。仅本仓库维护者发起的 `automation/releases-…` 候选 PR 在授权后运行隔离 SSO，用合成登记和临时账号验证 Chromium 登录、双会话、设备撤销、同步回执和退出。重试用 **Re-run all jobs**；手动完整验收需选对应的未合并候选分支，选 `main` 仅做安装检查。不使用现网凭据，不验证真实玩家转服和生产恢复。
+4. **合并后发布。** 14 天内合并该候选。[Publish verified combination](https://github.com/LazyAlienServer/LASDeploy/actions/workflows/publish.yml) 只发布与合并内容相同的已验收包，不重复安装。发布失败可在对应 `main` 提交重跑；过期或内容变化须重新验收。同名草稿需人工核查，工作流不会覆盖。含 RC 只发布预发行包；发布不等于部署。
+
+仓库设置：保护 `main` 与发布标签。仅在身份负责人授权后设置本仓库变量 `ALLOW_ISOLATED_SSO=true`；撤回授权时关闭。正式版配置 `production-release` 必需审核人、禁止自审和管理员绕过。不需要允许机器人创建 PR 或提供跨仓写入令牌。

@@ -76,13 +76,13 @@ def install(args, site, inputs, root):
             digest.update(block)
             target.write(block)
     settings['archive_sha256'] = digest.hexdigest()
-    check_image_archive(archive, settings)
+    settings['image_tag'], settings['oci_id'] = check_image_archive(archive, settings)
     write_file(root / 'website.json', json_text(settings))
     write_file(root / 'website-host.py', Path(__file__).read_text(encoding='utf-8'))
     for action in (*ACTIONS, *(('install-ledger',) if args.ledger_owner else ())):
         command = shlex.join((str(Path(sys.executable).resolve()), '-I', '-B', str(root / 'website-host.py'), action))
         write_file(root / action, '#!/bin/sh\nexec ' + command + ' "$@"\n', 0o700)
-    write_file(root / 'compose.env', compose_settings(root, settings))
+    write_file(root / 'compose.env', compose_settings(root, settings, settings['image_id']))
     write_file(root / 'nginx.conf', nginx_config(release, settings))
     if settings['gateway']:
         write_file(root / 'minecraft.yml', json_text(minecraft_profile(settings['activity'])))
@@ -122,18 +122,18 @@ def doctor(args, site, root):
         raise ValueError('无法核对 LASLOG 包、私有配置和作品卷标识；先检查 prepare-site 与启动结果。') from None
     need((root / 'nginx.conf').read_text('utf-8') == nginx_config(root / 'release', settings),
          '站点 Nginx 配置已偏离交付模板，请核对 TLS、网页目录和后端路径。')
-    check_compose(root, settings, p3)
+    runtime_id = check_compose(root, settings, p3)
     web = Path(settings['web_root'])
     need(web.is_dir(), '网页尚未发布，请执行 publish-static；不要公开 release 目录。')
     expected = manifest_web_files(root / 'release')
     actual = public_files(web)
     need(actual.keys() == expected.keys() and all(file_digest(path) == expected[name] for name, path in actual.items()),
          'Nginx 静态目录与 RC2 清单不符；应仅包含本次发布的公开网页。')
-    check_image(settings)
+    check_image(settings, runtime_id)
     ids = docker((*compose_args(root, settings), 'ps', '-q', 'laslog'), capture=True).splitlines()
     need(len(ids) == 1 and re.fullmatch(r'[a-f0-9]{64}', ids[0]), '未找到唯一运行中的 LASLOG Compose 容器。')
     identity = docker(('inspect', '--type', 'container', '--format', '{{.Image}} {{.Config.User}}', ids[0]), capture=True)
-    need(identity.strip() == f'{settings["image_id"]} {settings["uid"]}:{settings["gid"]}',
+    need(identity.strip() == f'{runtime_id} {settings["uid"]}:{settings["gid"]}',
          '运行中的 LASLOG 容器未使用固定镜像及指定非 root 账号。')
     p3_command(root, 'health')
     print('网站本机检查通过；另行通过 nginx -t、HTTPS 登录回跳及管理员流程验收后再开放入口。')
@@ -276,9 +276,9 @@ def file_digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def compose_settings(root, settings):
+def compose_settings(root, settings, runtime_id):
     need(re.fullmatch(r'/[A-Za-z0-9._/-]+', str(root)), '网站部署根目录不允许空格或特殊字符。')
-    return (f'LASLOG_IMAGE={settings["image_id"]}\nLASLOG_UID={settings["uid"]}\nLASLOG_GID={settings["gid"]}\n'
+    return (f'LASLOG_IMAGE={runtime_id}\nLASLOG_UID={settings["uid"]}\nLASLOG_GID={settings["gid"]}\n'
             f'LASLOG_CONFIG_DIR={root / "config"}\nLASLOG_STORAGE={settings["storage"]}\n')
 
 
@@ -362,6 +362,28 @@ def publish(root, settings):
     print('只发布了公开网页；请由 Nginx 管理员确认工作进程可遍历父目录并执行 nginx -t。')
 
 
+def oci_identity(documents, config_id):
+    """Resolve the single runnable manifest, not an attestation or an unrelated OCI index."""
+    if 'index.json' not in documents:
+        return config_id
+
+    def descriptor(ref):
+        digest = ref['digest']
+        need(re.fullmatch(r'sha256:[a-f0-9]{64}', digest), 'OCI 描述符摘要非法。')
+        raw = documents['blobs/sha256/' + digest[7:]]
+        need(hashlib.sha256(raw).hexdigest() == digest[7:] and len(raw) == ref['size'], 'OCI 描述符内容不符。')
+        return json.loads(raw)
+
+    top, = json.loads(documents['index.json'])['manifests']
+    target = descriptor(top)
+    if 'manifests' in target:
+        image, = [entry for entry in target['manifests']
+                  if entry.get('annotations', {}).get('vnd.docker.reference.type') != 'attestation-manifest']
+        target = descriptor(image)
+    need(target['config']['digest'] == config_id, 'OCI 镜像与已核验的 Docker 配置摘要不符。')
+    return top['digest']
+
+
 def check_image_archive(path, settings):
     config_sha = settings['image_id'].removeprefix('sha256:')
     configs = {f'blobs/sha256/{config_sha}', f'{config_sha}.json'}
@@ -369,7 +391,8 @@ def check_image_archive(path, settings):
     try:
         with tarfile.open(path, mode='r|gz') as archive:
             for member in archive:
-                if member.name == 'manifest.json' or member.name in configs:
+                if (member.name in ('manifest.json', 'index.json') or member.name in configs
+                        or member.size <= 65536 and re.fullmatch('blobs/sha256/[a-f0-9]{64}', member.name)):
                     need(member.name not in documents and member.isfile() and member.size <= 65536,
                          'Docker 归档的清单或镜像配置非法。')
                     documents[member.name] = archive.extractfile(member).read()
@@ -381,6 +404,9 @@ def check_image_archive(path, settings):
              and 'sha256:' + hashlib.sha256(raw_config).hexdigest() == settings['image_id'] and config['os'] == 'linux'
              and config['config']['Labels']['org.laslog.jar.sha256'] == settings['jar_sha256'],
              'Docker 归档不是固定的单一 Linux RC2 镜像，或其中 JAR 与发行 ZIP 不匹配。')
+        tag, = manifest[0]['RepoTags']
+        need(re.fullmatch(r'laslog:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}', tag), '归档应只含一个 LASLOG 镜像标签。')
+        return tag, oci_identity(documents, settings['image_id'])
     except (tarfile.TarError, OSError, EOFError, KeyError, TypeError, ValueError) as error:
         if isinstance(error, OperatorError):
             raise
@@ -388,7 +414,9 @@ def check_image_archive(path, settings):
 
 
 def check_compose(root, settings, p3):
-    need((root / 'compose.env').read_text('utf-8') == compose_settings(root, settings),
+    text = (root / 'compose.env').read_text('utf-8')
+    runtime_id = text.partition('\n')[0].removeprefix('LASLOG_IMAGE=')
+    need(runtime_id in (settings['image_id'], settings['oci_id']) and text == compose_settings(root, settings, runtime_id),
          'Compose 环境与站点不符；请核对镜像 ID、非 root UID/GID 与作品卷。')
     if settings['gateway']:
         try:
@@ -403,6 +431,7 @@ def check_compose(root, settings, p3):
                 raise
             raise OperatorError('无法核对私有 Minecraft 配置和摘要密钥。') from None
         need(read_json(root / 'compose.minecraft.yml') == minecraft_compose(root), 'Minecraft Compose 挂载或启动参数与站点不符。')
+    return runtime_id
 
 
 DOCKER = ('docker', '--host', 'unix:///var/run/docker.sock')
@@ -416,10 +445,10 @@ def docker(args, *, capture=False):
         raise OperatorError('本机 Docker 操作失败；检查部署账号访问本机 Docker 套接字的授权和镜像状态。') from None
 
 
-def check_image(settings):
-    value = docker(('image', 'inspect', settings['image_id'], '--format', '{{json .}}'), capture=True)
+def check_image(settings, runtime_id):
+    value = docker(('image', 'inspect', runtime_id, '--format', '{{json .}}'), capture=True)
     image = json.loads(value)
-    need(image['Id'] == settings['image_id'] and image['Os'] == 'linux'
+    need(image['Id'] == runtime_id and image['Os'] == 'linux'
          and (image['Config'].get('Labels') or {}).get('org.laslog.jar.sha256') == settings['jar_sha256'],
          '本机镜像 ID、Linux 平台或 JAR 摘要与 RC2 制品不匹配。')
 
@@ -445,8 +474,7 @@ def prepare_or_start(root, settings, *, start):
         p3_command(root, 'init', '--confirm', 'new-site', *args)
         return
     need((root / 'config/application.yml').is_file(), '请在台账就绪后执行 prepare-site。')
-    check_compose(root, settings, p3)
-    check_image(settings)
+    check_image(settings, check_compose(root, settings, p3))
     security = json.loads(docker(('info', '--format', '{{json .SecurityOptions}}'), capture=True)) or []
     need(not any('rootless' in entry or 'userns' in entry for entry in security),
          '当前 Docker UID 映射不能用于同 UID 私有绑定挂载；请使用本机未重映射的 Docker 守护进程。')
@@ -505,8 +533,16 @@ def main():
             if action == 'load-image':
                 archive = root / 'laslog-image.tar.gz'
                 need(file_digest(archive) == settings['archive_sha256'], '本机镜像归档摘要变化，拒绝导入。')
+                current = check_compose(root, settings, bundled(root))
                 docker(('image', 'load', '-i', str(archive)))
-                check_image(settings)
+                runtime_id = docker(('image', 'inspect', settings['image_tag'], '--format', '{{.Id}}'), capture=True).strip()
+                need(runtime_id in (settings['image_id'], settings['oci_id']), '本机加载的镜像不属于已核验的发行归档。')
+                check_image(settings, runtime_id)
+                if runtime_id != current:
+                    temporary = root / '.compose.env.new'
+                    with temporary.open('x', encoding='utf-8') as stream:
+                        stream.write(compose_settings(root, settings, runtime_id))
+                    temporary.replace(root / 'compose.env')
             elif action == 'publish-static':
                 publish(root, settings)
             elif action == 'install-ledger':
