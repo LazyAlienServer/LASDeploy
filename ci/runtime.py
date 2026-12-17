@@ -13,7 +13,7 @@ import ssl
 import subprocess
 import time
 from urllib.error import URLError
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 import uuid
 
 from releases import LOCK, LIMBO, VELOCITY, digest, require
@@ -112,6 +112,10 @@ def register(sso, pg):
     handoff = json.loads((sso / 'registration/laslog-sso.json').read_bytes())
     subject, password = str(uuid.uuid4()), secrets.token_hex(24)
     browser = handoff['LASLOG_SSO_CLIENT_ID']
+    plan = json.loads((sso / 'registration/registration-plan.json').read_bytes())
+    days = plan['c2']['max_session_absolute_days']
+    require(plan['c2']['recipient'] == browser and type(days) is int and 1 <= days <= 90,
+            'Unexpected isolated client registration')
     statements = [f"""CREATE EXTENSION pgcrypto; BEGIN;
         INSERT INTO users(id, display_name, created_at, updated_at) VALUES('{subject}','Delivery CI',now(),now());
         INSERT INTO usernames(id,user_id,username,valid_from,changed_by_user_id,change_reason)
@@ -127,14 +131,17 @@ def register(sso, pg):
             SELECT '{client}','{client}','{{bcrypt}}'||crypt('{secret}',gen_salt('bf',6)), 'Disposable integration',
              client_authentication_methods,authorization_grant_types,'{redirect}','{RP}/logged-out',scopes,
              client_settings,token_settings FROM oauth2_registered_client WHERE client_id='laslog-bff';
-            INSERT INTO registered_client_metadata SELECT '{client}','FIRST_PARTY','ACTIVE',1,
-             ARRAY['urn:laslog:api'],true,now();""")
+            INSERT INTO registered_client_metadata
+             (registered_client_id,client_type,resource_audiences,require_pkce,updated_at)
+            VALUES('{client}','FIRST_PARTY',ARRAY['{RP}'],true,now());""")
     statements.append(f"""INSERT INTO registered_client_backchannel_logout_uris
+        (registered_client_id,uri,session_required)
         VALUES('{browser}','{RP}/internal/oidc/backchannel-logout',true);
         INSERT INTO c2_recipients(recipient,registered_client_id,max_session_absolute_days)
-        VALUES('{browser}','{browser}',30); COMMIT;""")
+        VALUES('{browser}','{browser}',{days}); COMMIT;""")
     sql(pg, IDENTITY, '\n'.join(statements))
-    return subject, password
+    print('Prepared isolated issuer registration and disposable account', flush=True)
+    return subject, password, browser
 
 
 def federation(work, account, pg, nginx):
@@ -143,7 +150,8 @@ def federation(work, account, pg, nginx):
     from selenium.webdriver.common.by import By
     from selenium.webdriver.support.ui import WebDriverWait
 
-    subject, password = account
+    subject, password, recipient = account
+    # There is no public durable-ACK readback. HEAD only reports the issuer's event tail.
     until('initial revocation reconciliation', nginx, lambda: sql(pg, BUSINESS,
           'SELECT count(*) FROM laslog.formal_streams WHERE caught_up AND fence IS NULL AND acknowledged_through=0;') == '1')
     public_key = subprocess.check_output(['openssl', 'x509', '-in', work / 'tls.crt', '-pubkey', '-noout'])
@@ -159,7 +167,7 @@ def federation(work, account, pg, nginx):
     def login(driver):
         driver.implicitly_wait(12)
         driver.get(RP + '/me/profile')
-        driver.find_element(By.LINK_TEXT, '使用 SSO 登录').click()
+        driver.find_element(By.CSS_SELECTOR, 'a[href^="/api/auth/login?"]').click()
         WebDriverWait(driver, 15).until(lambda d: d.current_url.split('?')[0] == OP + '/login')
         driver.find_element(By.NAME, 'username').send_keys('DeliveryUser')
         driver.find_element(By.NAME, 'password').send_keys(password)
@@ -168,6 +176,8 @@ def federation(work, account, pg, nginx):
         cookie = driver.get_cookie('__Host-laslog_session')
         require(cookie and cookie['httpOnly'] and cookie['secure'] and cookie['path'] == '/', 'Session cookie failed')
         require(authenticated(driver), 'Browser login mismatch')
+        print('Verified: OIDC login and authenticated LASLOG session', flush=True)
+        return cookie['value']
 
     def authenticated(driver):
         return driver.execute_script('''return fetch('/api/auth/session').then(async r => {
@@ -180,15 +190,13 @@ def federation(work, account, pg, nginx):
         })''', subject)
 
     with browser() as first, browser() as other:
-        login(first)
-        login(other)
-        require(sql(pg, BUSINESS, f"SELECT count(*) FROM laslog.local_login_sessions WHERE subject='{subject}' AND state='ACTIVE';") == '2',
-                'Expected independent local sessions')
+        first_session = login(first)
+        require(login(other) != first_session and authenticated(first), 'Expected two independent live sessions')
         other.get(OP + '/api/v1/me/sessions')
         status = other.execute_script('''return (async () => {
           const devices = await (await fetch('/api/v1/me/sessions')).json();
           const targets = devices.filter(value => !value.current);
-          if (targets.length !== 1) return 0;
+          if (devices.length !== 2 || targets.length !== 1) return 0;
           const csrf = await (await fetch('/api/v1/csrf')).json();
           return (await fetch('/api/v1/me/sessions/' + targets[0].sid,
             {method:'DELETE', headers:{[csrf.headerName]:csrf.token}})).status;
@@ -196,7 +204,8 @@ def federation(work, account, pg, nginx):
         require(status == 204, 'Device revocation failed')
         until('durable revocation acknowledgment', nginx, lambda: sql(pg, BUSINESS,
               'SELECT count(*) FROM laslog.formal_streams WHERE caught_up AND fence IS NULL AND acknowledged_through>=1;') == '1'
-              and sql(pg, IDENTITY, 'SELECT count(*) FROM c2_stream_heads WHERE applied_through>=1;') == '1')
+              and sql(pg, IDENTITY, f"""SELECT count(*) FROM c2_stream_heads WHERE recipient='{recipient}'
+                  AND applied_through=through AND through>=1;""") == '1')
         other.get(RP + '/me/profile')
         require(not authenticated(first) and authenticated(other), 'Revocation must affect only the intended session')
         result = other.execute_script('''return (async () => {
@@ -215,8 +224,9 @@ def gateway(inputs, work, website, plugin, pg):
     token = f'{gateway_id}.{secrets.token_urlsafe(32)}'
     key = base64.b64decode(config['digest-keys'][key_id])
     mac = hmac.digest(key, b'LASLOG gateway service credential v1\x00' + token.encode(), 'sha256').hex()
-    sql(pg, BUSINESS, f"""INSERT INTO laslog.gateway_service_principals VALUES
-         ('{gateway_id}','Delivery fixture','ACTIVE',0,1,'{key_id}','{mac}',now(),now(),NULL);""")
+    sql(pg, BUSINESS, f"""INSERT INTO laslog.gateway_service_principals
+         (gateway_id,name,state,revision,credential_generation,digest_key_id,credential_digest,created_at,updated_at)
+         VALUES ('{gateway_id}','Delivery fixture','ACTIVE',0,1,'{key_id}','{mac}',now(),now());""")
     plugins = plugin / 'plugins'
     for path, role in [(inputs / LIMBO, 'limbo'), (inputs / VELOCITY, 'velocity')]:
         require(digest(path) == LOCK['runtime'][role + '_sha256'], 'Wrong proxy runtime')
@@ -239,10 +249,19 @@ try = ["game"]
 [advanced]
 haproxy-protocol = false
 ''')
+    context = ssl.create_default_context(cafile=work / 'tls.crt')
+    request = Request(RP + '/api/v1/gateway/endpoints')
+    request.add_unredirected_header('Authorization', 'Bearer ' + token)
+
+    def discovered():
+        with urlopen(request, context=context, timeout=4) as response:
+            endpoints = json.load(response)['data']['endpoints']
+        return any(row['present'] and row['serverName'] == 'game' and row['port'] == 29581
+                   and row['address'] == '127.0.0.1' for row in endpoints)
+
     java = Path(os.environ['JAVA25_HOME']) / 'bin/java'
     with child([java, '-Xmx512m', *trust(work), '-jar', inputs / VELOCITY], plugin, LASLOG_GATEWAY_CREDENTIAL=token) as proxy:
-        until('Velocity -> HTTPS -> LASLOG endpoint discovery', proxy, lambda: sql(pg, BUSINESS,
-              f"SELECT count(*) FROM laslog.gateway_endpoints WHERE gateway_id='{gateway_id}' AND server_name='game' AND present;") == '1')
+        until('Velocity -> HTTPS -> LASLOG endpoint discovery', proxy, discovered)
 
 
 def exercise(inputs, work, website, account, plugin, pg, app_port):

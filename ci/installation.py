@@ -418,5 +418,9 @@ if __name__ == '__main__':
         main()
     except Failed as error:
         sys.exit(f'LASDeploy installation verification failed: {error}. No report published.')
-    except (OSError, ValueError, KeyError, ImportError, subprocess.SubprocessError):
-        sys.exit('LASDeploy installation verification failed: missing or invalid local input, dependency or output. No report published.')
+    except (OSError, ValueError, KeyError, ImportError, subprocess.SubprocessError) as error:
+        # Show the failing fixture stage without logging SQL, command arguments, secrets or callback URLs.
+        import traceback
+        frames = [f'{Path(frame.filename).name}:{frame.name}:{frame.lineno}'
+                  for frame in traceback.extract_tb(error.__traceback__) if Path(frame.filename).parent == Path(__file__).parent]
+        sys.exit(f'LASDeploy installation verification failed: {type(error).__name__} at {" / ".join(frames)}. No report published.')

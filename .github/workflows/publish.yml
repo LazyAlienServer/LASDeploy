@@ -1,0 +1,101 @@
+name: Publish verified combination
+on:
+  push:
+    branches: [main]
+    paths: ['versions/candidate.toml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+concurrency:
+  group: publish-recommendation
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.source.outputs.run }}
+      artifact: ${{ steps.source.outputs.artifact }}
+      digest: ${{ steps.source.outputs.digest }}
+      lock: ${{ steps.source.outputs.lock }}
+      suite: ${{ steps.source.outputs.suite }}
+      prerelease: ${{ steps.source.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Match the merged PR, accepted tree and exact artifact
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B ci/promotion.py
+
+  publish:
+    needs: resolve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment: ${{ needs.resolve.outputs.prerelease == 'true' && 'prerelease' || 'production-release' }}
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SUITE: ${{ needs.resolve.outputs.suite }}
+      PRERELEASE: ${{ needs.resolve.outputs.prerelease }}
+    steps:
+      - name: Require recorded human approval for a stable recommendation
+        if: env.PRERELEASE != 'true'
+        env:
+          REQUESTER: ${{ github.triggering_actor }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PRERELEASE" = false
+          repo="repos/$GITHUB_REPOSITORY"
+          id=$(gh api "$repo/environments/production-release" | jq -er 'select(any(.protection_rules[]?; .type == "required_reviewers" and .prevent_self_review and (.reviewers | length) > 0)) | .id | numbers')
+          gh api "$repo/actions/runs/$GITHUB_RUN_ID/approvals" | jq -e --argjson id "$id" --arg actor "$GITHUB_ACTOR" --arg trigger "$REQUESTER" '
+            any(.[]; .state=="approved" and .user.type=="User" and .user.login!=$actor and .user.login!=$trigger
+            and any(.environments[]; .id==$id and .name=="production-release"))' >/dev/null
+      - name: Verify the original artifact and publish without replacing a release
+        env:
+          ACCEPTANCE_RUN: ${{ needs.resolve.outputs.run }}
+          ARTIFACT_ID: ${{ needs.resolve.outputs.artifact }}
+          ARTIFACT_DIGEST: ${{ needs.resolve.outputs.digest }}
+          LOCK_SHA: ${{ needs.resolve.outputs.lock }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SUITE" =~ ^set-[0-9a-f]{16}$ && "$PRERELEASE" =~ ^(true|false)$ ]]
+          repo="repos/$GITHUB_REPOSITORY"
+          tag="las-$SUITE-${GITHUB_SHA:0:12}"
+          test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          prior=$(gh api --paginate "$repo/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq "$tag" <<<"$prior"; then echo 'Release or draft exists; not replacing it.'; exit 1; fi
+          test "$(gh api "$repo/git/matching-refs/tags/$tag" --jq 'length')" = 0
+          gh api "$repo/actions/artifacts/$ARTIFACT_ID/zip" > delivery.zip
+          printf '%s  delivery.zip\n' "${ARTIFACT_DIGEST#sha256:}" | sha256sum -c --strict
+          package="LASDeploy-$SUITE-offline.zip"
+          files=("$package" recommended.toml acceptance.json SHA256SUMS)
+          for file in "${files[@]}"; do unzip -p delivery.zip "$file" > "$file"; done
+          sha256sum "$package" acceptance.json recommended.toml | cmp SHA256SUMS -
+          unzip -p "$package" LASDeploy/versions/candidate.toml | cmp recommended.toml -
+          unzip -p "$package" acceptance.json | cmp acceptance.json -
+          jq -e --arg suite "$SUITE" --arg lock "$LOCK_SHA" '
+            .status == "passed" and .suite == $suite and .inputSha256 == $lock and .productionApproved == false
+            and (.runtime | .https and .gatewayDiscovery and .chromium and .oidc and .independentSessions and .revocationAck and .logout)' acceptance.json >/dev/null
+          id=$(gh api "$repo/releases" -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" -f name="$tag" \
+            -f body="Verify SHA256SUMS before installation. Acceptance: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$ACCEPTANCE_RUN. Publication: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. Not production deployment approval." \
+            -F prerelease="$PRERELEASE" -F draft=true --jq .id)
+          for file in "${files[@]}"; do
+            curl -fsS --proto '=https' -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/octet-stream' \
+              --data-binary "@$file" -o /dev/null "https://uploads.github.com/$repo/releases/$id/assets?name=$file"
+          done
+          actual=$(gh api "$repo/releases/$id/assets" --jq '.[] | select(.state=="uploaded") | "\(.digest|ltrimstr("sha256:"))  \(.name)"' | LC_ALL=C sort)
+          test "$actual" = "$(sha256sum "${files[@]}" | LC_ALL=C sort)"
+          test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          gh api -X PATCH "$repo/releases/$id" -F draft=false --jq .html_url

@@ -1,12 +1,11 @@
 name: Check component Releases
 on:
-  push:
-    branches: [main]
   schedule:
     - cron: '17 4 * * *'
   workflow_dispatch:
     inputs:
       component:
+        description: Check published versions only; review the proposal link in the run summary
         type: choice
         options: [all, sso, laslog, plugin]
         default: all
@@ -23,7 +22,7 @@ concurrency:
 
 jobs:
   discover:
-    if: github.ref == 'refs/heads/main' && (github.event_name != 'push' || github.event.created)
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     outputs:
@@ -44,6 +43,8 @@ jobs:
           python3 -B ci/releases.py discover --component "$COMPONENT" "${args[@]}" --output proposal.toml
           if [[ -s proposal.toml ]]; then
             echo "change=$(sha256sum proposal.toml | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          else
+            echo "No eligible combination update. No branch or release was created." >> "$GITHUB_STEP_SUMMARY"
           fi
       - if: steps.pin.outputs.change != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

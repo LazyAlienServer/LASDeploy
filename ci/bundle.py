@@ -2,7 +2,6 @@
 import argparse
 import copy
 import json
-import os
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
@@ -50,11 +49,6 @@ def package(assets, report, output):
     sums = ''.join(f'{digest(p)}  {p.name}\n' for p in sorted(output.iterdir()))
     (output / 'SHA256SUMS').write_text(sums, encoding='ascii', newline='\n')
     print(archive.name, lock['channel'])
-    if 'GITHUB_OUTPUT' in os.environ and not local:
-        prerelease = any('-rc.' in version for version in [*versions.values(), LOCK['sso']['sdk']])
-        with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as stream:
-            print('prerelease=' + str(prerelease).lower(), file=stream)
-            print('suite=' + lock['suite'], file=stream)
 
 
 if __name__ == '__main__':
