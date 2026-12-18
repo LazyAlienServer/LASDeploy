@@ -2,7 +2,6 @@ name: Verify LAS combination
 on:
   pull_request:
     branches: [main]
-    paths: ['versions/candidate.toml']
   workflow_dispatch:
 
 permissions:
@@ -17,7 +16,40 @@ defaults:
     shell: bash
 
 jobs:
-  verify:
+  scope:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      tools: ${{ steps.select.outputs.tools }}
+      combination: ${{ steps.select.outputs.combination }}
+    steps:
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: select
+        run: |
+          set -euo pipefail
+          tools=false
+          combination=true
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            # Compare the PR merge tree with its base, including both sides of renames.
+            git diff --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/changes"
+            grep -Fxq versions/candidate.toml "$RUNNER_TEMP/changes" || combination=false
+            if grep -Fxvq versions/candidate.toml "$RUNNER_TEMP/changes"; then tools=true; fi
+          fi
+          echo "tools=$tools" >> "$GITHUB_OUTPUT"
+          echo "combination=$combination" >> "$GITHUB_OUTPUT"
+
+  tools:
+    needs: scope
+    if: needs.scope.outputs.tools == 'true'
+    uses: ./.github/workflows/verify-tools.yml
+
+  combination:
+    needs: scope
+    if: needs.scope.outputs.combination == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -109,3 +141,23 @@ jobs:
         run: echo 'Installation and isolated login passed. Merge this exact tree within 14 days to publish the verified archive.' >> "$GITHUB_STEP_SUMMARY"
       - if: failure()
         run: echo 'Candidate rejected. See failed step above. No recommended Release was changed.' >> "$GITHUB_STEP_SUMMARY"
+
+  # The main branch requires one unambiguous check named "verify" on every PR.
+  verify:
+    if: always()
+    needs: [scope, tools, combination]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require every selected verification to pass
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          TOOLS: ${{ needs.scope.outputs.tools }}
+          COMBINATION: ${{ needs.scope.outputs.combination }}
+          TOOL_RESULT: ${{ needs.tools.result }}
+          COMBINATION_RESULT: ${{ needs.combination.result }}
+        run: |
+          set -euo pipefail
+          [[ "$SCOPE" == success && ( "$TOOLS" == true || "$COMBINATION" == true ) ]]
+          [[ "$TOOLS" == false || "$TOOL_RESULT" == success ]]
+          [[ "$COMBINATION" == false || "$COMBINATION_RESULT" == success ]]

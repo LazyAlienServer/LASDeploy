@@ -227,7 +227,7 @@ ld restore laslog --plan
 
 ### 只更新 LASDeploy 工具
 
-工具 PR 自动在 Windows、Linux 验收，不创建 Release。合入 `main` 后，打开 [Build and release LASDeploy tools](https://github.com/LazyAlienServer/LASDeploy/actions/workflows/portable.yml) → **Run workflow**，选择 `main`。
+PR 的必需检查 `verify` 按改动验收：工具改动跑 Windows 和 Linux，组合清单改动跑联合验收，同时修改则两者都必须通过。PR 不创建 Release。工具合入 `main` 后，打开 [Build and release LASDeploy tools](https://github.com/LazyAlienServer/LASDeploy/actions/workflows/portable.yml) → **Run workflow**，选择 `main`。
 
 - `version` 留空：只验收，在本次运行的 `verified-tools-…` 中下载两个便携包和 `SHA256SUMS`。
 - 输入新版本号（如 `0.1.0-rc.1`，不带 `v`）：验收成功后发布 `lasdeploy-v0.1.0-rc.1` 预发行。稳定版（如 `0.1.0`）还需要独立审核。
