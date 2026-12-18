@@ -414,6 +414,19 @@ def check_website_upgrade(work, website, site, assets, env, version, registered)
             and {path.relative_to(backup).as_posix() for path in backup.rglob('*') if not path.is_dir()} == original.keys()
             and all((backup / name).read_bytes() == data for name, data in original.items()) and unchanged(),
             'LASLOG upgrade backup did not exactly preserve the original managed configuration')
+    # No container has been switched to this candidate, even though both versions are equal.
+    def listing():
+        return run('list installed websites', sys.executable, '-I', '-B', ROOT / 'lasdeploy', 'list',
+                   env=env, cwd=ROOT, capture=True)
+
+    registered_before = listing()
+    require(str(website) in registered_before and str(candidate) not in registered_before,
+            'staging an update replaced the active site')
+    acknowledgement = ('confirm-update', 'laslog', '--output', output)
+    deploy(site, assets, env, *acknowledgement)
+    deploy(site, assets, env, *acknowledgement, '--confirm', 'switched', expected_exit=1)
+    require(listing() == registered_before and unchanged() and not new_web.exists(),
+            'confirmation before cutover changed the installed version, content or live settings')
 
 
 def verify(work, args, lock):

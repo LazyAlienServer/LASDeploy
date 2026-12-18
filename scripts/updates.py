@@ -21,6 +21,10 @@ import migration
 import monitoring
 import plugin
 import role_forms
+import website
+
+
+SWITCHABLE = ('laslog', 'plugin')
 
 
 def add_commands(commands):
@@ -41,6 +45,10 @@ def add_commands(commands):
     waiting.add_argument('--waiting-server', help='仅插件：改用指定等候服')
     waiting.add_argument('--limbo', action='store_true', help='仅插件：明确改用 LimboAPI')
     update.set_defaults(interactive=False)
+    switched = commands.add_parser('confirm-update', help='核验管理员已切换的版本并更新本机登记，不启动服务', allow_abbrev=False)
+    switched.add_argument('role', choices=SWITCHABLE)
+    switched.add_argument('--output', type=Path, required=True, help='保留了 prepared.json 的升级输出目录')
+    switched.add_argument('--confirm', choices=['switched'], help='明确确认已完成手动切换及外部检查')
     export = commands.add_parser('export-monitoring', help='导出可供现有监控系统使用的配置，不读取秘密')
     export.add_argument('--output', type=Path, required=True)
     for name, _, help_text, options in monitoring.OPTIONS:
@@ -84,11 +92,11 @@ def previous(args):
         _, journal = plugin.original_settings(properties)
         exclude_runtime(args, [journal])
         original = digest(jar)
-        if original == args.lock['assets']['plugin']['sha256']:
-            old = args.lock
-        elif library.pin('installed', root).exists():
+        if library.active_pin(root).exists():
             old, _ = library.installation(root, 'plugin')
-            require(original == old['assets']['plugin']['sha256'], '原插件 JAR 与本机记录不一致。')
+            require(original == old['assets']['plugin']['sha256'], '原插件与登记不符；如已手动更换，请先确认切换。')
+        elif original == args.lock['assets']['plugin']['sha256']:
+            old = args.lock
         else:
             prior = args.lock['previous']['plugin']
             require(original == prior['sha256'], '原插件不是清单认可的 stock JAR；不要按文件名猜测版本。')
@@ -118,7 +126,7 @@ def snapshot(paths, root):
     for path in paths:
         require(path.is_relative_to(root) and path.resolve() == path and path.is_file()
                 and path.stat().st_nlink == 1, '原配置缺失、链接或不可识别；未采用任何候选文件。')
-        result[path.relative_to(root)] = digest(path)
+        result[path.relative_to(root).as_posix()] = digest(path)
     return result
 
 
@@ -214,6 +222,81 @@ def guidance(role):
         print('仅导出采集配置。先与原规则逐项比较并保留私有文件，运行 promtool、amtool 检查后手动重载，验证告警和恢复。')
 
 
+def _revision(slot):
+    return digest(slot) if slot.exists() else None
+
+
+def _staged_files(candidate, role):
+    if role == 'plugin':
+        return snapshot(plugin.existing(candidate), candidate)
+    names = ['overrides.toml', 'config/application.yml', 'config/host-tool.yml', 'nginx.conf', 'release/SHA256SUMS']
+    names.extend(name for name in ('minecraft.yml', 'compose.minecraft.yml') if (candidate / name).exists())
+    # load-image may legitimately select the archive's OCI ID in compose.env; doctor validates it.
+    return snapshot([candidate / name for name in names], candidate)
+
+
+def _proof(output, role, revision):
+    return {'previous': revision, 'record': digest(output / 'prepared.json'),
+            'staged': _staged_files(output / 'candidate', role)}
+
+
+@contextmanager
+def _exclusive_switch():
+    # Release the lock on process exit, including an interrupted health check.
+    with (library.home() / 'switch.lock').open('a+b') as guard:
+        if os.name == 'nt':
+            import msvcrt
+            msvcrt.locking(guard.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def confirm_update(args, confirm=None):
+    role, output = args.role, args.output
+    outside_git(output)
+    candidate = output / 'candidate'
+    pin = library.pin('prepared', candidate)
+    require(pin.is_file() and not pin.is_symlink(), '没有本机准备记录；请使用原账号和未移动的升级输出目录。')
+    saved, name, lock, files = library.registered(pin)
+    require(saved == candidate and name == role and candidate.resolve() == candidate, '升级目录或组件与准备记录不符。')
+    proof = json.loads(pin.read_bytes()).get('proof')
+    require(proof and proof == _proof(output, role, proof['previous']), '升级记录或候选内容有变化；请重新准备。')
+    record = json.loads((output / 'prepared.json').read_bytes())
+    source = Path(record['source'])
+    outside_git(source)
+    print(f'{role}：{source} → {library.versions(lock, role)[role]}')
+    if not (confirm('已完成手动切换和外部检查，核验后更新本机记录？') if confirm else args.confirm == 'switched'):
+        print('未确认切换，原登记不变。')
+        return
+    with _exclusive_switch():
+        slot = library.active_pin(source)
+        require(_revision(slot) == proof['previous'], '原登记已变更，此候选已确认或过期。')
+        backup = output / 'backup'
+        require(snapshot([backup / path for path in record['backup']], backup) == record['backup'],
+                '升级备份缺失或有变化，请核实恢复材料。')
+        if role == 'laslog':
+            require(sys.platform == 'linux' and record['config_version'] >= 2,
+                    '请在原 Linux 站点使用支持挂载核验的新版配置。')
+            require(not library.active_pin(candidate).exists() and library.installation_files(candidate, role) == files,
+                    '候选已登记或安装工具有变化。')
+            require(snapshot([source / path for path in record['backup']], source) == record['backup'],
+                    '准备后原站点配置发生变化，请核对后重新准备。')
+            website.invoke(candidate, lock, 'doctor')
+            current = candidate
+        else:
+            plugin.confirm(source, candidate, lock)
+            current = source
+        require(_revision(slot) == proof['previous'] and proof == _proof(output, role, proof['previous']),
+                '核验期间登记或候选有变化，请重新检查。')
+        library.remember('installed', current, role, lock, slot=slot, proof={'confirmed': str(output),
+                         'time': datetime.now(timezone.utc).isoformat()})
+    print(f'本机版本记录已更新：{current}。未修改服务、凭据或代理日志。')
+    if role == 'plugin':
+        print('只核对了代理磁盘文件与离线预检，不代表 Velocity 已加载插件或已完成网关绑定。')
+
+
 class Discard(Exception):
     pass
 
@@ -240,6 +323,8 @@ def execute(args, confirm=None):
         args.lock = distribution.recommended(include_rc=args.include_rc, tag=args.tag)
     else:
         args.lock = library.selected(assets, role)
+    if role in SWITCHABLE:
+        revision = _revision(library.active_pin(root))
     old, receipt, paths = previous(args)
     if not migration.versions(old, args.lock, role, allow_rc=args.include_rc, same=args.same_version):
         return
@@ -258,11 +343,16 @@ def execute(args, confirm=None):
                 raise Discard
             backup(root, before, output / 'backup')
             record = {'source': str(root), 'from': library.versions(old, role), **library.identity(args.lock, role),
-                      'backup': {k.as_posix(): v for k, v in before.items()}}
-            write_file(output / 'prepared.json', json.dumps(record, indent=2) + '\n')
+                      'backup': before}
             if role == 'laslog':
-                library.remember('prepared', candidate, role, args.lock)
+                record['config_version'] = json.loads((candidate / 'installation.json').read_bytes())['config_version']
+            write_file(output / 'prepared.json', json.dumps(record, indent=2) + '\n')
+            if role in SWITCHABLE:
+                require(_revision(library.active_pin(root)) == revision, '准备期间版本记录已变更。')
+                library.remember('prepared', candidate, role, args.lock, proof=_proof(output, role, revision))
     except Discard:
         print('未保留候选或备份。原配置未变。')
         return
     print('已准备，未切换。备份仅含配置，不代替数据库、作品卷、外部秘密或日志备份。请私密保管。')
+    if role in SWITCHABLE:
+        print(f'完成手动切换和检查后，选择“确认已切换的网站或代理插件”，升级输出目录：{output}')

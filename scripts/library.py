@@ -66,12 +66,35 @@ def installation_files(directory, role):
     return {path.relative_to(directory).as_posix(): digest(path) for path in files}
 
 
-def remember(kind, directory, role, lock):
-    path = pin(kind, directory)
+PLUGIN_CONFIG = 'plugins/lasvcplugin/gateway.properties'
+
+
+def active_pin(directory):
+    # A site keeps its original slot across directory changes. Replace it atomically:
+    # no window where neither (or both) versions appear in check-update.
+    path = pin('installed', directory)
+    if path.exists():
+        require(registered(path)[0] == directory, '此目录已由后续安装替代，请使用当前目录。')
+        return path
+    for entry in home().glob('installed-*.json'):
+        if registered(entry)[0] == directory:
+            return entry
+    return path
+
+
+def remember(kind, directory, role, lock, *, slot=None, proof=None):
+    path = slot or pin(kind, directory)
     path.parent.mkdir(mode=0o700, exist_ok=True)
     record = {'path': str(directory.absolute()), 'role': role, 'lock': lock}
+    if kind == 'installed' and slot is None:
+        require(not active_pin(directory).exists(), '该目录已有登记，不能覆盖。')
+    if proof is not None:
+        record['proof'] = proof
     if kind in ('installed', 'prepared'):
-        record['files'] = installation_files(directory, role)
+        if role == 'plugin' and proof is not None:
+            record['files'] = {PLUGIN_CONFIG: digest(directory / PLUGIN_CONFIG)}
+        else:
+            record['files'] = installation_files(directory, role)
     with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
         staged = Path(tmp) / 'entry'
         write_file(staged, json.dumps(record, ensure_ascii=False) + '\n')
@@ -98,14 +121,16 @@ def selected(directory, role=None):
     return lock
 
 
-def installation(directory, role):
-    path = pin('installed', directory)
-    if role == 'laslog' and not path.exists():
-        # Explicitly named candidates may be inspected or used as the source of a later upgrade.
-        # They are never silently promoted into the list of installed components.
+def installation(directory, role, *, inspect_candidate=False):
+    path = active_pin(directory)
+    if inspect_candidate and role == 'laslog' and not path.exists():
         path = pin('prepared', directory)
     require(path.exists(), '未找到本机配置记录，请核对安装账号；旧版请使用相应发行工具。')
     saved, name, lock, files = registered(path)
+    if role == 'plugin' and name == role and PLUGIN_CONFIG in files:
+        # A manually operated proxy has no LASDeploy-owned files in its live directory.
+        require(saved == directory, '代理安装目录与登记不符。')
+        return lock, {**identity(lock, role), 'confirmed_config': files[PLUGIN_CONFIG]}
     stamp = directory / 'installation.json'
     require(saved == directory and name == role and not stamp.is_symlink()
             and installation_files(directory, role) == files, '安装目录、配置工具或记录已变更，停止检查。')
@@ -125,6 +150,13 @@ def installed(role):
     for path in sorted(home().glob('installed-*.json')):
         root, name, lock, files = registered(path)
         if role and name != role:
+            continue
+        if name == 'plugin' and PLUGIN_CONFIG in files:
+            jar = root / 'plugins' / lock['assets']['plugin']['file']
+            if not jar.is_file() or jar.resolve() != jar or digest(jar) != lock['assets']['plugin']['sha256']:
+                print(f'{name} · {root}：已登记 JAR 与磁盘不一致，请核对切换状态。')
+                continue
+            yield root, name, lock
             continue
         stamp = root / 'installation.json'
         if not stamp.is_file() or stamp.is_symlink():

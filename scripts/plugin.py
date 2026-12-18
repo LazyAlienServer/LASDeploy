@@ -117,16 +117,27 @@ def _preflight(destination, jar, *configs):
                     '原版插件离线预检未通过，请核对 JDK 25 与发行包的 format=1 配置要求。')
 
 
-def original_settings(config):
-    original = _read_existing(config)
-    # Relative journal paths are bound to the original configuration directory.
-    value = original['journal-directory']
+def _journal(config, values):
+    value = values['journal-directory']
     path = Path(value)
     require(value == value.strip() and (not path.anchor or path.is_absolute()),
             'journal-directory 须为明确的绝对路径或相对于配置目录的路径。')
-    journal = _local(Path(os.path.abspath(config.parent / path)))
+    location = config.parent / path
+    if '..' in location.parts:
+        # Check the written path before normalization can hide an unsafe component.
+        for part in (location, *location.parents):
+            info = part.lstat()
+            require(not stat.S_ISLNK(info.st_mode) and not (os.name == 'nt' and
+                    info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT),
+                    'journal-directory 不能经过符号链接或重解析点。')
+    journal = _local(Path(os.path.abspath(location)))
     require(journal.is_dir(), '请保留原有的本机 journal 目录。')
-    return original, journal
+    return journal
+
+
+def original_settings(config):
+    original = _read_existing(config)
+    return original, _journal(config, original)
 
 
 def migrate(root, destination, inputs, *, domain=None, waiting=None):
@@ -166,6 +177,27 @@ def migrate(root, destination, inputs, *, domain=None, waiting=None):
             shutil.copyfileobj(source, target)
 
 
+def confirm(root, candidate, lock):
+    """Check a manual switch without running Velocity or touching its journal."""
+    try:
+        jar, config = existing(root)
+        asset = lock['assets']['plugin']
+        require(jar.name == asset['file'] and digest(jar) == asset['sha256'], '插件 JAR 与候选不符。')
+        _, prepared = existing(candidate)
+        backup = _local(candidate.parent / 'backup' / 'plugins' / 'lasvcplugin' / 'gateway.properties')
+        require(backup.is_file(), '缺少原有的 gateway.properties 备份。')
+        installed = _read_existing(config)
+        require(installed == _read_existing(prepared), '已切换的 gateway.properties 与候选设置不符。')
+        # Resolve the backup relative to its original live location, not the backup directory.
+        original_journal = _journal(config, _read_existing(backup))
+        journal = _journal(config, installed)
+        require(journal == original_journal and not (journal.is_relative_to(candidate.parent)
+                or candidate.parent.is_relative_to(journal)), '须保留原有的本机 journal 目录。')
+        _preflight(None, jar, installed)
+    except (OSError, RuntimeError) as error:
+        raise ValueError('无法安全读取代理文件或验证切换。') from error
+
+
 def properties(site):
     origin = 'https://' + site['laslog']['domain']
     expected = {'backend-uri': origin + '/api/v1/gateway/', 'confirmation-origin': origin,
@@ -196,18 +228,27 @@ def install(args, site, inputs, root):
 
 
 def doctor(args, site, root):
-    plugins = root / 'plugins'
-    jar = plugins / args.lock['assets']['plugin']['file']
-    require(not jar.is_symlink() and digest(jar) == args.lock['assets']['plugin']['sha256'], '插件 JAR 与候选不符。')
-    path = plugins / 'lasvcplugin/gateway.properties'
-    lines = path.read_text('utf-8').splitlines()
-    for key, val in properties(site).items():
-        require(f'{key}={val}' in lines, f'请核对插件 {key} 与站点配置。')
-    if not site['minecraft']['waiting_server']:
-        require(not any(line.strip().startswith('waiting-server') for line in lines), '站点要求使用 LimboAPI。')
+    asset = args.lock['assets']['plugin']
+    confirmed = getattr(args, 'confirmed_config', None)
+    if confirmed is not None:
+        jar, path = existing(root)
+        require(jar.name == asset['file'] and digest(jar) == asset['sha256'], '插件 JAR 与候选不符。')
+        require(digest(path) == confirmed, 'gateway.properties 与已确认的设置不符。')
+        waiting = _read_existing(path).get('waiting-server')
+    else:
+        plugins = root / 'plugins'
+        jar = plugins / asset['file']
+        require(not jar.is_symlink() and digest(jar) == asset['sha256'], '插件 JAR 与候选不符。')
+        path = plugins / 'lasvcplugin/gateway.properties'
+        lines = path.read_text('utf-8').splitlines()
+        for key, val in properties(site).items():
+            require(f'{key}={val}' in lines, f'请核对插件 {key} 与站点配置。')
+        waiting = site['minecraft']['waiting_server']
+        if not waiting:
+            require(not any(line.strip().startswith('waiting-server') for line in lines), '站点要求使用 LimboAPI。')
     if args.velocity:
         require(digest(args.velocity) == args.lock['runtime']['velocity_sha256'], 'Velocity 不是固定的官方构建。')
-        require(args.limbo or site['minecraft']['waiting_server'], '默认等候方式必须核对 LimboAPI。')
+        require(args.limbo or waiting, '默认等候方式必须核对 LimboAPI。')
     if args.limbo:
         require(digest(args.limbo) == args.lock['runtime']['limbo_sha256'], 'LimboAPI 版本不符。')
     run(['java', '-jar', jar, 'preflight', path], cwd=root)

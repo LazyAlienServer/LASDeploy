@@ -64,6 +64,7 @@ def cli(launcher, cwd, *, offline=False):
             fail(f'{label}: GitHub network or TLS failure')
         check((result.returncode == 1 if fails else result.returncode == 0) and expect.encode() in result.stdout,
               f'{label}: unexpected result (exit {result.returncode})')
+        return result.stdout
 
     return invoke
 
@@ -117,6 +118,9 @@ def update(run, assets, work, values):
     original = ''.join(f'{k}={v}\n' for k, v in settings.items())
     config.write_text(original, encoding='utf-8', newline='\n')
     (journal / 'preserve').write_bytes(b'acceptance journal sentinel\n')
+    journal_before = contents(journal)
+    listing = run('List before external upgrade', 'list')
+    check(str(source).encode() not in listing, 'External instance unexpectedly registered')
     args = ('--assets', assets, 'update', 'plugin', '--root', source, '--output', output)
     before = contents(source)
     run('Unconfirmed update', *args, expect='未保留候选或备份')
@@ -140,6 +144,32 @@ def update(run, assets, work, values):
     check(record['source'] == str(source) and record['role'] == 'plugin' and record['from'] == {'plugin': '1.1.0-rc.1'}
           and record['versions'] == {'plugin': '1.1.0-rc.2'} and record['backup'] == {path: before[path]},
           'Prepared receipt does not describe the verified update')
+
+    confirm = ('confirm-update', 'plugin', '--output', output)
+    prepared = contents(output)
+    run('Reject confirmation before switch', *confirm, '--confirm', 'switched', fails=True)
+    check(run('List after rejected confirmation', 'list') == listing and contents(source) == before,
+          'Rejected confirmation changed the listing or original instance')
+    (source / 'plugins' / OLD_JAR).unlink()
+    shutil.copyfile(candidate / 'plugins' / JAR, source / 'plugins' / JAR)
+    shutil.copyfile(candidate / CONFIG, config)
+    switched = contents(source)
+    run('Cancel confirmation without explicit acknowledgement', *confirm)
+    check(run('List after cancelled confirmation', 'list') == listing and contents(source) == switched,
+          'Cancelled confirmation registered or changed the switched instance')
+    run('Confirm switched plugin', *confirm, '--confirm', 'switched')
+    run('List confirmed plugin', 'list', expect=f'plugin 1.1.0-rc.2 · {source}')
+    update_status = run('Check confirmed plugin for updates', 'check-update', 'plugin',
+                        expect='plugin 1.1.0-rc.2：')
+    check(str(source).encode() in update_status, 'Confirmed instance not included in update check')
+    repeated = work / 'prepared-again'
+    run('Reject replay of an already confirmed update', *confirm, '--confirm', 'switched', fails=True)
+    run('Prepare another upgrade at the same version', *args[:-1], repeated, '--same-version', '--confirm', 'prepare')
+    repeat_record = json.loads((repeated / 'prepared.json').read_bytes())
+    check(repeat_record['from'] == repeat_record['versions'] == {'plugin': '1.1.0-rc.2'},
+          'Repeated preparation did not start from the confirmed version')
+    check(contents(journal) == journal_before and contents(source) == switched and contents(output) == prepared,
+          'Confirmation or repeated preparation changed the journal, switched instance, or prepared output')
 
 
 def verify(launcher, archive, work):

@@ -140,7 +140,7 @@ def prepare(args, site):
         if site:
             inputs = website.site_values(site)
             saved = {f['key']: inputs[f['key']] for f in args.spec['fields'] if f['key'] in inputs
-                     and inputs[f['key']] != f.get('default') and f['type'] not in descriptor.PRIVATE}
+                     and f['type'] not in descriptor.PRIVATE}
         return review(args, {}, saved)
     if args.role == 'laslog':
         supplied = website.options(args, site)
@@ -216,6 +216,7 @@ def existing(args, deploy):
     labels = [f'{NAMES[name]}  /  {root}' for root, name, _ in records]
     root, args.role, _ = records[choose('选择要复用的组件', labels) - 1]
     args.lock, receipt = library.installation(root, args.role)
+    require('confirmed_config' not in receipt, '已接管版本记录的代理请用“准备版本更新或复用已有代理”调整设置。')
     profile = root / PROFILE
     require(profile.is_file() and not profile.is_symlink(), '旧记录没有保存的参数，请使用原发行工具。')
     if os.name == 'posix':
@@ -301,7 +302,7 @@ def run(options, deploy):
     while True:
         actions = ['下载并配置组件', '修改或复用已有配置', '检查更新', '查看本机组件',
                    '导入离线发行包', '使用已有制品配置', '准备版本更新或复用已有代理',
-                   '应用登记与接入文件', '为已有监控系统导出配置']
+                   '应用登记与接入文件', '为已有监控系统导出配置', '确认已切换的网站或代理插件']
         try:
             action = choose('主菜单', actions, back='退出')
         except (Cancelled, KeyboardInterrupt):
@@ -319,6 +320,10 @@ def run(options, deploy):
                 access.menu()
             elif action == 9:
                 export_monitoring(args)
+            elif action == 10:
+                args.role = ('laslog', 'plugin')[choose('已手动切换的组件', [NAMES['laslog'], NAMES['plugin']]) - 1]
+                args.output = location('升级输出目录（包含 prepared.json）')
+                updates.confirm_update(args, confirm=yes)
             else:
                 if action == 3:
                     print('正在检查更新，不会切换版本…')
