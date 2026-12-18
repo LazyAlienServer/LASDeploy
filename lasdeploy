@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Offline-first installation entry point. Requires Python 3.11+; no daemon."""
+"""Host-local configuration and explicit release retrieval. Python 3.11+; no daemon."""
 import argparse
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -15,23 +16,32 @@ from zipfile import BadZipFile
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'scripts'))
 
+import access
 import identity
+import library
 import monitoring
 import operations
 import plugin
 import settings
+import updates
 import website
-from catalog import LOCK, ROLES, verified
+import wizard
+from catalog import ROLES, verified
 from common import outside_git, require, write_file
 
 MODULES = {'sso': identity, 'laslog': website, 'monitoring': monitoring, 'plugin': plugin}
 
 
 def parser():
-    cli = argparse.ArgumentParser(description='LASDeploy · 单实例、可分机的本地安装工具', allow_abbrev=False)
-    cli.add_argument('--site', type=Path, default=Path('site.toml'), help='站点 TOML（默认 当前目录/site.toml）')
-    cli.add_argument('--assets', type=Path, default=Path('artifacts'), help='已核准的离线制品目录')
-    commands = cli.add_subparsers(dest='command', required=True)
+    cli = argparse.ArgumentParser(description='LASDeploy · 本机下载与配置；在终端直接启动交互向导', allow_abbrev=False)
+    cli.add_argument('--site', type=Path, help='站点 TOML（站点命令默认使用当前目录/site.toml）')
+    cli.add_argument('--assets', type=Path, default=Path('artifacts'), help='制品目录，下载或导入时必须是新目录')
+    commands = cli.add_subparsers(dest='command')
+    library.add_commands(commands)
+    updates.add_commands(commands)
+    access.add_commands(commands)
+    menu = commands.add_parser('menu', help='交互式下载与配置')
+    menu.add_argument('--offline', action='store_true', help='仅使用本机制品和离线包，不检查更新')
     init = commands.add_parser('init', help='新建站点配置，不覆盖')
     init.add_argument('--sso-domain')
     init.add_argument('--laslog-domain')
@@ -39,13 +49,15 @@ def parser():
     validate.add_argument('--role', choices=ROLES)
     validate.add_argument('--site-only', action='store_true')
     commands.add_parser('plan', help='只读显示部署拓扑和登记地址')
-    for verb, names in [('install', ['sso', 'laslog', 'monitoring']), ('configure', ['plugin'])]:
+    for verb, names in [('install', ['sso', 'laslog', 'monitoring']), ('configure', ['plugin', 'laslog'])]:
         actions = commands.add_parser(verb).add_subparsers(dest='role', required=True)
         for name in names:
             sub = actions.add_parser(name, allow_abbrev=False)
             sub.add_argument('--root', type=Path, required=True, help='新建本角色私有目录的绝对路径')
-            if name != 'plugin':
+            if verb == 'install':
                 MODULES[name].add_options(sub)
+            elif name == 'laslog':
+                website.add_wizard(sub)
     check = commands.add_parser('doctor', help='按角色检查已安装目录')
     check.add_argument('role', choices=ROLES)
     check.add_argument('--root', type=Path, required=True)
@@ -55,65 +67,115 @@ def parser():
     return cli
 
 
-def receipt(role, site):
-    # Do not invalidate an installed service when unrelated roles are toggled.
+def receipt(args, site):
+    # Changes to a different role or to the combination label do not invalidate this installation.
     sections = {'sso': ['sso', 'laslog', 'session'], 'laslog': ['sso', 'laslog', 'session', 'minecraft'],
                 'plugin': ['laslog', 'minecraft'], 'monitoring': ['sso', 'laslog', 'monitoring']}
-    return {'suite': LOCK['suite'], 'role': role, 'site': site['site']['name'],
-            'settings': {key: site[key] for key in sections[role]},
-            'sha256': {key: LOCK['assets'][key]['sha256'] for key in ROLES[role]}}
+    data = library.identity(args.lock, args.role)
+    if site:
+        data['site'] = site['site']['name']
+        data['settings'] = {key: site[key] for key in sections[args.role]}
+    return data
 
 
 def deploy(args, site):
     root, role = args.root, args.role
     outside_git(root)
-    require(sys.platform == 'linux' or role == 'plugin', '该角色需要原生 Linux 文件系统。')
     if os.name == 'posix':
         require(re.fullmatch(r'/[A-Za-z0-9_./-]+', str(root)), '安装路径只允许字母、数字和 / . _ -。')
     stamp = root / 'installation.json'
-    args.image_id = LOCK['laslog']['image_id']
     module = MODULES[role]
     if args.command == 'doctor':
         require(role == 'plugin' or not (args.limbo or args.velocity), '代理依赖只适用于插件检查。')
         if os.name == 'posix':
             require(root.stat().st_uid == os.geteuid() and stat.S_IMODE(root.stat().st_mode) == 0o700,
                     '请使用安装账号和 0700 的角色目录。')
-        require(not stamp.is_symlink() and json.loads(stamp.read_bytes()) == receipt(role, site),
-                '安装记录、角色或站点配置不一致；不要重新初始化。')
+        args.lock, saved = library.installation(root, role, inspect_candidate=True)
+        if role == 'plugin' and 'confirmed_config' in saved:
+            args.confirmed_config = saved['confirmed_config']
+            plugin.doctor(args, site, root)
+            return
+        if site is None and 'site' in saved:
+            site = ({'site': {'name': saved['site']}, **saved['settings']} if saved.get('guided')
+                    else settings.load(Path('site.toml')))
+        metadata = ('config_version', 'configured_at', 'source', 'guided')
+        require({k: v for k, v in saved.items() if k not in metadata} == receipt(args, site),
+                '安装记录、角色或站点配置不一致；请使用配置时的站点输入，不要重新初始化。')
         module.doctor(args, site, root)
         return
     require(not root.exists() and not root.is_symlink() and root.parent.is_dir(),
             '请指定尚不存在的目录，并先创建其受保护的父目录。')
-    inputs = verified(args.assets.resolve(), role)
+    inputs = verified(args.assets.absolute(), role, lock=args.lock)
+    if role == 'laslog':
+        args.spec = website.description(inputs['laslog'])
+    require(sys.platform == 'linux' or role == 'plugin', '该组件的主机配置需要原生 Linux 文件系统。')
+    site = wizard.prepare(args, site)
     root.mkdir(mode=0o700)
+    keep = False
     try:
-        module.install(args, site, inputs, root)
-        write_file(stamp, json.dumps(receipt(role, site), indent=2) + '\n')
-    except BaseException:
-        # Only the exclusive new staging directory is ours. Never roll back an operator database.
-        shutil.rmtree(root)
-        raise
+        config_version = module.install(args, site, inputs, root)
+        if getattr(args, 'check', False):
+            return
+        write_file(root / wizard.PROFILE, library.profile_text(args.overrides))
+        data = receipt(args, site)
+        data['configured_at'] = datetime.now(timezone.utc).isoformat(timespec='seconds')
+        data['source'] = str(args.assets.absolute())
+        data['guided'] = getattr(args, 'guided', False)
+        if config_version is not None:
+            data['config_version'] = config_version
+        write_file(stamp, json.dumps(data, indent=2) + '\n')
+        library.remember('installed', root, role, args.lock)
+        keep = True
+    finally:
+        # Only the exclusive new staging directory is ours. Never touch an operator database.
+        if not keep:
+            shutil.rmtree(root)
     print(f'{role} 文件已安装到 {root}，未启动进程或开放入口。')
 
 
 def main():
     os.umask(0o077)
     args = parser().parse_args()
-    if args.command == 'init':
+    command, role = args.command, getattr(args, 'role', None)
+    if command == 'menu' or command is None and sys.stdin.isatty() and sys.stdout.isatty():
+        wizard.run(args, deploy)
+        return
+    if command in (None, 'list', 'check-update'):
+        library.show(role, check=command != 'list', include_rc=getattr(args, 'include_rc', False))
+        return
+    if command in ('download', 'import'):
+        library.acquire(args)
+        return
+    if command == 'access':
+        access.execute(args)
+        return
+    if command == 'update':
+        updates.execute(args)
+        return
+    if command == 'confirm-update':
+        updates.confirm_update(args)
+        return
+    if command == 'init':
+        args.site = args.site or Path('site.toml')
         settings.initialize(args)
         return
-    site = settings.load(args.site)
-    if getattr(args, 'role', None):
-        require(args.role in settings.roles(site), '该角色未在站点配置中启用。')
-    if args.command == 'plan':
-        settings.plan(site)
-    elif args.command == 'validate':
-        require(not (args.site_only and args.role), '--site-only 与 --role 不可同时使用。')
+    standalone = not args.site and (command == 'doctor' or role == 'laslog' and command == 'configure')
+    site = None if standalone else settings.load(args.site or Path('site.toml'))
+    if role and site:
+        require(role in settings.roles(site), '该角色未在站点配置中启用。')
+    if command in ('plan', 'install', 'configure', 'upgrade') or command == 'validate' and not args.site_only:
+        args.lock = library.selected(args.assets, role)
+    if command == 'export-monitoring':
+        updates.export_monitoring(args, site)
+    elif command == 'plan':
+        settings.plan(site, args.lock)
+    elif command == 'validate':
+        require(not (args.site_only and role), '--site-only 与 --role 不可同时使用。')
         if not args.site_only:
-            files = verified(args.assets, args.role)
-            print(f"{LOCK['suite']}：{len(files)} 项制品摘要与版本核对通过。")
+            files = verified(args.assets, role, lock=args.lock)
+            print(f"{args.lock['suite']}：{len(files)} 项制品摘要与版本核对通过。")
         print('站点配置有效；不代表线上登记、可达性或生产验收。')
-    elif args.command in ('install', 'configure', 'doctor'):
+    elif command in ('install', 'configure', 'doctor'):
         deploy(args, site)
     else:
         operations.execute(args, site)
@@ -124,8 +186,12 @@ if __name__ == '__main__':
         main()
     except FileExistsError:
         sys.exit('停止：目标已存在，不覆盖。')
+    except (EOFError, KeyboardInterrupt, wizard.Cancelled):
+        sys.exit('已取消，未切换服务。')
     except tomllib.TOMLDecodeError:
-        sys.exit('停止：请检查站点 TOML 语法和重复键。')
+        sys.exit('停止：请检查 TOML 语法和重复键。')
+    except (TypeError, RecursionError):
+        sys.exit('停止：配置或安装记录格式无效。')
     except (OSError, BadZipFile, KeyError, json.JSONDecodeError, UnicodeError, subprocess.SubprocessError):
         sys.exit('停止：请检查输入文件、权限、依赖及前一步的诊断；不输出私有参数。')
     except ValueError as error:

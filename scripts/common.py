@@ -1,10 +1,11 @@
 """Shared Linux host-local I/O. Never log configuration values or subprocess arguments."""
 import hashlib
 import os
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import shutil
 import stat
 import subprocess
+import sys
 from zipfile import ZipFile
 
 
@@ -54,6 +55,18 @@ def unpack(archive, dest):
             target.parent.mkdir(parents=True, exist_ok=True)
             with bundle.open(item) as data, target.open('xb') as output:
                 shutil.copyfileobj(data, output)
+
+
+def interpreter(root):
+    """Portable host commands keep their own interpreter after the installer is removed."""
+    executable = Path(sys.executable)
+    runtime = Path(__file__).resolve().parents[1] / 'runtime'
+    if not executable.is_relative_to(runtime):
+        return executable
+    local = root / 'runtime'
+    if not local.exists():
+        shutil.copytree(runtime, local, symlinks=True)
+    return local / executable.relative_to(runtime)
 
 
 def run(argv, *, cwd=None):
