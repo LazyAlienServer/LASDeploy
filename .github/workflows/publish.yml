@@ -87,6 +87,7 @@ jobs:
           unzip -p "$package" acceptance.json | cmp acceptance.json -
           jq -e --arg suite "$SUITE" --arg lock "$LOCK_SHA" '
             .status == "passed" and .suite == $suite and .inputSha256 == $lock and .productionApproved == false
+            and (.configuration | .handoff == true and .monitoring == true and .upgrade == true and .failureProtection == true)
             and (.runtime | .https and .gatewayDiscovery and .chromium and .oidc and .independentSessions and .revocationAck and .logout)' acceptance.json >/dev/null
           id=$(gh api "$repo/releases" -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" -f name="$tag" \
             -f body="Verify SHA256SUMS before installation. Acceptance: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$ACCEPTANCE_RUN. Publication: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. Not production deployment approval." \

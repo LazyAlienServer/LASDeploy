@@ -10,7 +10,10 @@ from releases import LOCK, REPOS, ROOT, digest, require, serialize, verified
 # Do not traverse the checkout: a runner's site, secrets, CI helpers and untracked files must never ship.
 TOOLS = ('README.md', 'lasdeploy', 'config/site.example.toml', 'scripts/catalog.py', 'scripts/common.py',
          'scripts/identity.py', 'scripts/monitoring.py', 'scripts/operations.py', 'scripts/plugin.py',
-         'scripts/settings.py', 'scripts/website.py')
+         'scripts/settings.py', 'scripts/website.py', 'scripts/descriptor.py', 'scripts/library.py',
+         'scripts/distribution.py', 'scripts/wizard.py', 'scripts/role_forms.py',
+         'scripts/access.py', 'scripts/updates.py', 'scripts/migration.py',
+         'ci/helpers/sso_rc3_prepare.py', 'ci/helpers/laslog_registration.py')
 CORE = ('https', 'gatewayDiscovery', 'chromium', 'oidc', 'independentSessions', 'revocationAck', 'logout')
 
 
@@ -23,6 +26,9 @@ def package(assets, report, output):
             and facts['laslogLivenessAndReadiness'] == 'UP' and facts['staticPublished'] is True
             and facts['database']['schema'] == LOCK['laslog']['schema'] and facts['database']['ledgerHead'] == 0
             and facts['nginxConfigTest'] == facts['stockPluginPreflight'] == 'passed', 'Missing installation proof')
+    require(all(facts.get('configuration', {}).get(key) is True
+                for key in ('handoff', 'monitoring', 'upgrade', 'failureProtection')),
+            'Missing configuration or upgrade proof')
     local = LOCK['channel'] == 'local-candidate'
     require(local or (LOCK['channel'] == 'release-candidate'
                       and all(facts['runtime'].get(key) is True for key in CORE)),

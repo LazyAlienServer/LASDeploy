@@ -25,13 +25,13 @@ def add_commands(commands):
 def execute(args, site):
     role = args.role
     if args.command == 'upgrade':
-        old = LOCK['previous'][role]
+        old = args.lock['previous'][role]
         require(args.previous.is_file() and not args.previous.is_symlink() and digest(args.previous) == old['sha256'],
                 '不支持的原制品；不要以文件名、标记或版本字符串代替原始摘要。')
-        verified(args.assets, role)
-        print(f"{role} {old['version']} → {LOCK[role]['version']}：仅新旧制品匹配，未验证在用版本或切换。")
+        verified(args.assets, role, lock=args.lock)
+        print(f"{role} {old['version']} → {args.lock[role]['version']}：仅新旧制品匹配，未验证在用版本或切换。")
         if role == 'laslog':
-            print(f"先隔离停写，核验配对备份、卷 UUID、令牌密钥、独立台账及撤销进度。用新包 deploy/database/laslog_db.py preflight 查正式 V{LOCK['laslog']['schema']}。")
+            print(f"先隔离停写，核验配对备份、卷 UUID、令牌密钥、独立台账及撤销进度。用新包 deploy/database/laslog_db.py preflight 查正式 V{args.lock['laslog']['schema']}。")
             print('按 guide/independent-browser-sessions.md 迁移到 laslog.sso，再同步切换前后端。不要执行 install、init 或 repair。')
         else:
             print('停代理，保留凭据、配置、等候方式和原 journal；仅保留新 stock JAR，先用其 preflight 检查原配置，再验收发现和绑定。')

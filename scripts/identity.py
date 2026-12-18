@@ -1,5 +1,6 @@
 """Prepare a verified LAS SSO release and LASLOG registration locally."""
 
+import math
 import os
 from pathlib import Path
 import re
@@ -9,10 +10,8 @@ import stat
 from subprocess import CalledProcessError
 import sys
 
-from catalog import LOCK
-from common import digest, private_file, require, run, unpack, write_file
+from common import digest, interpreter, private_file, require, run, unpack, write_file
 
-PACKAGE = Path("package") / LOCK["sso"]["version"]
 PREPARE = Path("helpers/sso_rc3_prepare.py")
 REGISTRATION = Path("helpers/laslog_registration.py")
 DEPLOYMENT = Path("deployment")
@@ -35,24 +34,56 @@ EVIDENCE = (
 )
 
 
+OPTIONS = (
+    ("project", "Compose 项目名", "此新装独占的 Compose 项目名，不能复用已有卷", {}),
+    ("image", "SSO 镜像 ID", "已核验且已准备加载至目标主机的 SSO 镜像 ID（sha256:…）", {}),
+    ("db-image", "PostgreSQL 镜像 ID", "已核验且已准备加载至目标主机的 PostgreSQL 镜像 ID（sha256:…）", {}),
+    ("kid", "签名密钥 ID", "本次新装的独立签名 key ID", {}),
+    ("memory", "SSO 内存限额", "SSO 内存限额（如 2g）", {}),
+    ("cpus", "SSO CPU 限额", "SSO CPU 限额（如 2）", {}),
+    ("db-memory", "PostgreSQL 内存限额", "PostgreSQL 内存限额（如 1g）", {}),
+    ("db-cpus", "PostgreSQL CPU 限额", "PostgreSQL CPU 限额（如 1）", {}),
+    ("browser-client-id", "浏览器客户端 ID", "本环境获批准的 LASLOG 浏览器 client ID", {}),
+    ("machine-id", "撤销同步客户端 ID", "为 LASLOG 会话撤销同步分配的独立客户端 ID", {}),
+    ("access-client-id", "资格查询客户端 ID", "仅在已批准独立 FIRST_PARTY 资格查询时填写实际 client ID", {}),
+    ("audience", "资源 audience", "已批准的精确资源 audience，可重复指定", {"action": "append"}),
+    ("monitoring-hash-file", "监控摘要文件", "Git 外独占的 0600 单行 {bcrypt} 摘要文件绝对路径，不是采集密码", {"type": Path}),
+)
+
+LIMIT_DEFAULTS = {"memory": "1g", "cpus": "2", "db_memory": "1g", "db_cpus": "1"}
+
+
 def add_options(parser):
-    for name, help_text in (
-        ("project", "此新装独占的 Compose 项目名，不能复用已有卷"),
-        ("image", "已核验且已准备加载至目标主机的 SSO 镜像 ID（sha256:…）"),
-        ("db-image", "已核验且已准备加载至目标主机的 PostgreSQL 镜像 ID（sha256:…）"),
-        ("kid", "本次新装的独立签名 key ID"),
-        ("memory", "SSO 内存限额（如 2g）"),
-        ("cpus", "SSO CPU 限额（如 2）"),
-        ("db-memory", "PostgreSQL 内存限额（如 1g）"),
-        ("db-cpus", "PostgreSQL CPU 限额（如 1）"),
-        ("browser-client-id", "本环境获批准的 LASLOG 浏览器 client ID"),
-        ("machine-id", "为 LASLOG 会话撤销同步分配的独立客户端 ID"),
-        ("access-client-id", "仅在已批准独立 FIRST_PARTY 资格查询时填写实际 client ID"),
-    ):
-        parser.add_argument(f"--{name}", required=True, help=help_text)
-    parser.add_argument("--audience", action="append", required=True, help="已批准的精确资源 audience，可重复指定")
-    parser.add_argument("--monitoring-hash-file", type=Path, required=True,
-                        help="Git 外独占的 0600 单行 {bcrypt} 摘要文件绝对路径，不是采集密码")
+    for name, label, description, kwargs in OPTIONS:
+        parser.add_argument(f"--{name}", required=True, help=description, **kwargs)
+
+
+def _validate_images(args):
+    require(all(re.fullmatch(r"sha256:[a-f0-9]{64}", image) for image in (args.image, args.db_image)),
+            "--image 与 --db-image 必须是已核验的 sha256: 镜像 ID（64 位小写十六进制）。")
+
+
+def validate_form(args):
+    # The release's offline helpers still validate the complete plan and environment.
+    _validate_images(args)
+    client = r"[A-Za-z0-9][A-Za-z0-9._-]{2,99}"
+    require(re.fullmatch(client, args.browser_client_id) and re.fullmatch(client, args.access_client_id),
+            "浏览器及资格查询客户端 ID 格式无效。")
+    require(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", args.machine_id), "撤销同步客户端 ID 格式无效。")
+    require(len({args.browser_client_id.lower(), args.machine_id, args.access_client_id.lower()}) == 3,
+            "浏览器、撤销同步及资格查询必须使用各自的客户端 ID。")
+    require(1 <= len(args.audience) <= 10 and len(set(args.audience)) == len(args.audience)
+            and all(re.fullmatch(r"[^\s\x00-\x1f\x7f]{1,500}", item) for item in args.audience),
+            "audience 须为 1–10 个互不重复的精确资源标识，每项不超过 500 字符。")
+    require(re.fullmatch(r"[a-z0-9][a-z0-9_-]*", args.project), "Compose 项目名无效。")
+    kid = args.kid.lower()
+    require(re.fullmatch(r"[a-z0-9._-]{1,128}", kid) and not kid.startswith(("las-local", "las-test"))
+            and not any(marker in kid for marker in ("local-only", "test-only", "change-me", "changeme")),
+            "签名密钥 ID 无效。")
+    require(all(re.fullmatch(r"[1-9][0-9]*(?:[bkmgBKMG])?", memory) for memory in (args.memory, args.db_memory)),
+            "内存限额必须为正整数，可带 b/k/m/g 单位。")
+    require(all(re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", cpu) and math.isfinite(float(cpu)) and float(cpu) > 0
+                for cpu in (args.cpus, args.db_cpus)), "CPU 限额必须为有限正数。")
 
 
 def private_dir(path):
@@ -72,8 +103,7 @@ def origins(site):
     return "https://" + site["sso"]["domain"], "https://" + site["laslog"]["domain"]
 
 
-def compose_script(root):
-    package = root / PACKAGE
+def compose_script(root, package):
     return f'''#!/bin/bash
 set -euo pipefail
 umask 077
@@ -115,7 +145,7 @@ for file in {PLAN.name} c2-machine/machine-secret {evidence_files}; do
         exit 1
     fi
 done
-exec python3 {' '.join(PYTHON)} {shlex.quote(str(root / REGISTRATION))} handoff --plan {PLAN.name} {evidence_args} \\
+exec {shlex.quote(str(interpreter(root)))} {' '.join(PYTHON)} {shlex.quote(str(root / REGISTRATION))} handoff --plan {PLAN.name} {evidence_args} \\
     --machine-secret-file c2-machine/machine-secret --epoch="$2" --output laslog-sso.json
 '''
 
@@ -123,8 +153,7 @@ exec python3 {' '.join(PYTHON)} {shlex.quote(str(root / REGISTRATION))} handoff 
 def install(args, site, inputs, root):
     require(re.fullmatch(r"/[a-zA-Z0-9_./-]+", str(root)),
             "SSO 安装根只能使用 RC3 支持的绝对路径（字母、数字、点、斜线、下划线和连字符）。")
-    require(all(re.fullmatch(r"sha256:[a-f0-9]{64}", image) for image in (args.image, args.db_image)),
-            "--image 与 --db-image 必须是已核验的 sha256: 镜像 ID（64 位小写十六进制）。")
+    _validate_images(args)
     monitor = private_file(args.monitoring_hash_file)
     issuer, origin = origins(site)
     (root / PREPARE.parent).mkdir(mode=0o700)
@@ -143,22 +172,22 @@ def install(args, site, inputs, root):
     helper([root / REGISTRATION, "machine-config", "--plan", root / PLAN, "--output", root / MACHINE],
            "不能生成撤销同步凭据；请核对登记目录与权限。")
 
-    unpack(inputs["sso"], root / PACKAGE.parent)
-    helper([root / PREPARE, "prepare", "--package", root / PACKAGE, "--output", root / DEPLOYMENT,
+    package = root / "package" / args.lock["sso"]["version"]
+    unpack(inputs["sso"], package.parent)
+    helper([root / PREPARE, "prepare", "--package", package, "--output", root / DEPLOYMENT,
             "--issuer", issuer, "--monitoring-hash-file", monitor,
             f"--project={args.project}", f"--image={args.image}", f"--db-image={args.db_image}", f"--kid={args.kid}",
             f"--memory={args.memory}", f"--cpus={args.cpus}", f"--db-memory={args.db_memory}",
             f"--db-cpus={args.db_cpus}"],
            "RC3 准备失败；请按助手提示核对发行包、Java 21 keytool、目标权限和部署参数。")
     # Restore this public member's release mode: the bind-mounted script is read by the PostgreSQL UID.
-    (root / PACKAGE / POSTGRES_INIT).chmod(0o644)
-    write_file(root / "compose", compose_script(root), 0o700)
+    (package / POSTGRES_INIT).chmod(0o644)
+    write_file(root / "compose", compose_script(root, package), 0o700)
     write_file(root / "handoff", handoff_script(root), 0o700)
-    next_steps(root)
+    next_steps(root, package)
 
 
-def next_steps(root):
-    package = root / PACKAGE
+def next_steps(root, package):
     docs = package / "docs/zh-CN"
     deployment = root / DEPLOYMENT
     registration = root / PLAN.parent
@@ -228,13 +257,14 @@ except (OSError, ValueError, KeyError, TypeError, AttributeError):
 
 
 def doctor(args, site, root):
-    for path in (Path(), PACKAGE.parent, PACKAGE, PREPARE.parent, DEPLOYMENT, DEPLOYMENT / "nginx", PLAN.parent, MACHINE):
+    package = Path("package") / args.lock["sso"]["version"]
+    for path in (Path(), package.parent, package, PREPARE.parent, DEPLOYMENT, DEPLOYMENT / "nginx", PLAN.parent, MACHINE):
         private_dir(root / path)
     for path in (PREPARE, REGISTRATION, DEPLOYMENT / "deployment.env", DEPLOYMENT / "nginx/sso-site.conf",
                  DEPLOYMENT / "nginx/las-forwarding.conf", PLAN, MACHINE / "machine-secret", MACHINE / "machine.properties"):
         private_file(root / path)
     for key, path in (("prepare", PREPARE), ("registration", REGISTRATION)):
-        require(digest(root / path) == LOCK["assets"][key]["sha256"], "离线助手已变更，不能继续执行。")
+        require(digest(root / path) == args.lock["assets"][key]["sha256"], "离线助手已变更，不能继续执行。")
     for launcher in ("compose", "handoff"):
         info = (root / launcher).lstat()
         require(stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o700
@@ -243,13 +273,13 @@ def doctor(args, site, root):
         path = root / PLAN.parent / name
         if path.exists() or path.is_symlink():
             private_file(path)
-    init = (root / PACKAGE / POSTGRES_INIT).lstat()
+    init = (root / package / POSTGRES_INIT).lstat()
     require(stat.S_ISREG(init.st_mode) and stat.S_IMODE(init.st_mode) == 0o644,
             "发行包 postgres-init.sh 须保留 0644，以供 PostgreSQL 容器读取。")
     issuer, origin = origins(site)
-    helper(["-I", "-c", CHECK_INSTALLATION, root / PREPARE.parent, root, PACKAGE, DEPLOYMENT, PLAN, MACHINE,
+    helper(["-I", "-c", CHECK_INSTALLATION, root / PREPARE.parent, root, package, DEPLOYMENT, PLAN, MACHINE,
             issuer, origin, str(site["session"]["idle_days"] * 86400), str(site["session"]["absolute_days"])],
            "SSO 本地安装材料检查失败；请按上方提示处理。")
-    helper([root / PREPARE, "doctor", "--package", root / PACKAGE, "--env-file", root / DEPLOYMENT / "deployment.env"],
+    helper([root / PREPARE, "doctor", "--package", root / package, "--env-file", root / DEPLOYMENT / "deployment.env"],
            "RC3 离线自检失败；请按助手提示核对发行包、密钥、配置或文件权限。")
     print("SSO 本地材料检查通过；未检查线上登记、证据真实性、容器、镜像、网络或 TLS。")

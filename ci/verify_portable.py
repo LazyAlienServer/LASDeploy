@@ -1,0 +1,196 @@
+"""Exercise the unpacked LASDeploy launcher against the published P5 combination."""
+import argparse
+from hashlib import file_digest
+from http.client import HTTPException
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import tomllib
+from urllib.request import Request, build_opener
+
+TAG = 'las-set-533a4af407b4722b-652a6684d716'
+ARCHIVE_SHA = '29006233c96393842d33adc0bde2eac0b4764da280b6d02d750708f7e78ce6f9'
+OLD_JAR = 'LASVCPlugin-1.1.0-rc.1-stock-all.jar'
+OLD_SHA = '9f881818f6dfb03c820645c3f703869f1ad9645410a2e2ea314723afaedd80b3'
+OLD_CONFIG_SHA = '91c7c3959cfbe6ab5bae4cdfda08c1a71c865a44f9075b4afc282e2b4e4ea7d4'
+JAR = 'LASVCPlugin-1.1.0-rc.2-stock-all.jar'
+ASSETS = {
+    'plugin': (JAR, 'c787f87a45516453f9fc4ae5b8ff5514567ddcb8c08961638e61c1d34d60a8c8'),
+    'properties': ('gateway.properties.example', 'bd239fd0f4a24ee661e9402b5f8a04205b3a1e9c56c34dcd57c3344a373fa5d7'),
+    'plugin_info': ('version.json', '7cfc83a26ef3d3d84f7999367e1e6e29800ba677ce9865601a68bb7599d83cc2'),
+}
+CONFIG = Path('plugins/lasvcplugin/gateway.properties')
+ORIGIN = 'https://community.lasdeploy.test'
+
+
+def fail(message):
+    raise SystemExit(f'Portable acceptance failed: {message}')
+
+
+def check(condition, message):
+    if not condition:
+        fail(message)
+
+
+def digest(path):
+    with path.open('rb') as stream:
+        return file_digest(stream, 'sha256').hexdigest()
+
+
+def contents(root):
+    return {p.relative_to(root).as_posix(): None if p.is_dir() else digest(p) for p in root.rglob('*')}
+
+
+def cli(launcher, cwd, *, offline=False):
+    cwd.mkdir()
+    env = {**os.environ, 'LASDEPLOY_HOME': str(cwd / 'home')}
+    if offline:
+        env = {k: v for k, v in env.items() if not k.lower().endswith('_proxy')}
+        env.update(http_proxy='http://127.0.0.1:1', https_proxy='http://127.0.0.1:1', no_proxy='')
+
+    def invoke(label, *args, expect='', fails=False, **overrides):
+        try:
+            result = subprocess.run([launcher, *args], cwd=cwd, env={**env, **overrides}, timeout=240,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        except (OSError, subprocess.TimeoutExpired):
+            fail(f'{label}: could not launch or timed out')
+        if 'GitHub 公共 API 限流'.encode() in result.stdout:
+            fail(f'{label}: anonymous GitHub API rate limit reached')
+        if '无法从 GitHub 读取'.encode() in result.stdout:
+            fail(f'{label}: GitHub network or TLS failure')
+        check((result.returncode == 1 if fails else result.returncode == 0) and expect.encode() in result.stdout,
+              f'{label}: unexpected result (exit {result.returncode})')
+
+    return invoke
+
+
+def properties(path):
+    pairs = [line.split('=', 1) for line in path.read_text('utf-8').splitlines()
+             if line.strip() and not line.lstrip().startswith(('#', '!'))]
+    values = dict(pairs)
+    check(len(values) == len(pairs), 'Gateway configuration contains duplicate settings')
+    return values
+
+
+def configure(run, assets, site, root):
+    check(contents(assets) == dict(ASSETS.values()), 'Incorrect plugin-only artifact set or published digest')
+    run('Configure plugin', '--assets', assets, '--site', site, 'configure', 'plugin', '--root', root)
+    stamp = json.loads((root / 'installation.json').read_bytes())
+    values = properties(root / CONFIG)
+    check(stamp['role'] == 'plugin' and stamp['versions'] == {'plugin': '1.1.0-rc.2'}
+          and stamp['sha256'] == {key: sha for key, (_, sha) in ASSETS.items()}
+          and digest(root / 'plugins' / JAR) == ASSETS['plugin'][1], 'Incorrect configured plugin version or provenance')
+    expected = {'format': '1', 'backend-uri': ORIGIN + '/api/v1/gateway/', 'confirmation-origin': ORIGIN,
+                'allow-loopback-http': 'false', 'credential-environment': 'LASLOG_GATEWAY_CREDENTIAL',
+                'waiting-server': 'ci-lobby', 'journal-directory': 'journal'}
+    check(all(values.get(k) == v for k, v in expected.items()) and (root / CONFIG.parent / 'journal').is_dir(),
+          'Incorrect generated gateway settings or missing journal')
+    return values
+
+
+def update(run, assets, work, values):
+    source, output = work / 'external', work / 'prepared'
+    config = source / CONFIG
+    journal = config.parent / 'operator-journal'
+    journal.mkdir(parents=True)
+    # RC1 has no standalone CLI. Start with its actual template; the target JAR owns preflight.
+    release = 'https://github.com/LazyAlienServer/LASVCPlugin/releases/download/v1.1.0-rc.1/'
+    template = work / 'gateway.properties.example'
+    for path, sha in ((source / 'plugins' / OLD_JAR, OLD_SHA), (template, OLD_CONFIG_SHA)):
+        try:
+            with build_opener().open(Request(release + path.name, headers={'User-Agent': 'LASDeploy-CI'}),
+                                     timeout=60) as stream, path.open('xb') as target:
+                shutil.copyfileobj(stream, target)
+        except (OSError, HTTPException):
+            fail(f'Could not download {path.name} from the previous plugin release')
+        check(digest(path) == sha, f'Previous {path.name} does not match its release pin')
+    settings = properties(template)
+    for key, value in settings.items():
+        if '<' in value:
+            settings[key] = values[key]
+    settings.update({'waiting-server': 'operator-lobby', 'credential-environment': 'OPERATOR_GATEWAY_CREDENTIAL',
+                     'journal-directory': journal.name, 'maximum-waiting': 'PT90S'})
+    original = ''.join(f'{k}={v}\n' for k, v in settings.items())
+    config.write_text(original, encoding='utf-8', newline='\n')
+    (journal / 'preserve').write_bytes(b'acceptance journal sentinel\n')
+    args = ('--assets', assets, 'update', 'plugin', '--root', source, '--output', output)
+    before = contents(source)
+    run('Unconfirmed update', *args, expect='未保留候选或备份')
+    check(not output.exists() and contents(source) == before, 'Unconfirmed update changed the instance or retained output')
+    bad = original.replace(f"maximum-waiting={settings['maximum-waiting']}\n", 'maximum-waiting=invalid\n')
+    config.write_text(bad, encoding='utf-8', newline='\n')
+    invalid = contents(source)
+    run('Reject invalid gateway in Java preflight', *args, '--confirm', 'prepare', fails=True, expect='离线预检未通过')
+    check(not output.exists() and contents(source) == invalid, 'Failed preflight changed the instance or retained output')
+    config.write_text(original, encoding='utf-8', newline='\n')
+    run('Prepare RC1 to RC2 update', *args, '--confirm', 'prepare')
+    path = CONFIG.as_posix()
+    directories = {'plugins': None, CONFIG.parent.as_posix(): None}
+    check(contents(source) == before, 'Prepared update changed the original plugin, settings or journal')
+    candidate = output / 'candidate'
+    check({p.relative_to(candidate).as_posix() for p in candidate.rglob('*')} == {*directories, path, 'plugins/' + JAR}
+          and digest(candidate / 'plugins' / JAR) == ASSETS['plugin'][1] and properties(candidate / CONFIG) == settings,
+          'Candidate changed settings or staged unexpected files')
+    check(contents(output / 'backup') == {**directories, path: before[path]}, 'Incorrect original configuration backup')
+    record = json.loads((output / 'prepared.json').read_bytes())
+    check(record['source'] == str(source) and record['role'] == 'plugin' and record['from'] == {'plugin': '1.1.0-rc.1'}
+          and record['versions'] == {'plugin': '1.1.0-rc.2'} and record['backup'] == {path: before[path]},
+          'Prepared receipt does not describe the verified update')
+
+
+def verify(launcher, archive, work):
+    smoke = cli(launcher, work / 'smoke')
+    smoke('Self-contained launcher help', '--help', expect='usage:', PATH='')
+    smoke('Initialize blank site', 'init', '--sso-domain', 'login.lasdeploy.test', '--laslog-domain', 'community.lasdeploy.test')
+    smoke('Validate public site without assets', 'validate', '--site-only', expect='站点配置有效')
+    site = work / 'smoke/site.toml'
+    data = tomllib.loads(site.read_text('utf-8'))
+    data['minecraft'].update(enabled=True, waiting_server='ci-lobby')
+    site.write_text('\n'.join(f'[{section}]\n' + ''.join(f'{k} = {json.dumps(v, ensure_ascii=False)}\n' for k, v in fields.items())
+                              for section, fields in data.items()), encoding='utf-8')
+    online = cli(launcher, work / 'online')
+    assets = work / 'online-assets'
+    online('Download official plugin-only combination', '--assets', assets, 'download', 'plugin', '--tag', TAG)
+    root = work / 'configured'
+    values = configure(online, assets, site, root)
+    installed = contents(root)
+    online('Check for updates to the installed plugin', 'check-update', 'plugin', expect='plugin 1.1.0-rc.2：')
+    check(contents(root) == installed, 'Checking for updates modified the installed plugin')
+    update(online, assets, work, values)
+    if archive is not None:
+        offline = cli(launcher, work / 'offline', offline=True)
+        assets, rejected = work / 'offline-assets', work / 'rejected-assets'
+        offline('Reject wrong offline archive digest', '--assets', rejected, 'import', 'plugin', archive,
+                '--sha256', '0' * 64, fails=True, expect='SHA-256 不符')
+        check(not rejected.exists() and not (work / 'offline/home').exists(), 'Wrong digest retained artifacts or trust state')
+        offline('Import plugin offline', '--assets', assets, 'import', 'plugin', archive, '--sha256', ARCHIVE_SHA)
+        configure(offline, assets, site, work / 'offline-configured')
+        if sys.platform == 'linux':
+            legacy = cli(launcher, work / 'legacy', offline=True)
+            assets, root = work / 'legacy-assets', work / 'legacy-root'
+            legacy('Import legacy LASLOG offline', '--assets', assets, 'import', 'laslog', archive, '--sha256', ARCHIVE_SHA)
+            legacy('Direct legacy LASLOG users to the old installer', '--assets', assets, 'configure', 'laslog',
+                   '--root', root, fails=True, expect='https://github.com/LazyAlienServer/LASDeploy/releases/tag/' + TAG)
+            check(not root.exists(), 'Legacy website configuration created an installation root')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--launcher', required=True, type=Path, help='unpacked launcher under a path containing spaces')
+    parser.add_argument('--archive', type=Path, help='published P5 offline combination ZIP')
+    args = parser.parse_args()
+    try:
+        launcher = args.launcher.resolve(strict=True)
+        archive = args.archive.resolve(strict=True) if args.archive is not None else None
+        check(launcher.is_file() and ' ' in str(launcher), '--launcher must name an unpacked launcher on a path with spaces')
+        with TemporaryDirectory(prefix='lasdeploy-ci-', dir='/tmp' if sys.platform == 'linux' else None) as tmp:
+            work = Path(tmp).resolve()
+            check(not any((p / '.git').exists() for p in (work, *work.parents)), 'Temporary directory must be outside Git')
+            verify(launcher, archive, work)
+    except (OSError, ValueError, KeyError, TypeError):
+        fail('missing, malformed or unreadable test files')
+    print('Portable delivery acceptance passed.')

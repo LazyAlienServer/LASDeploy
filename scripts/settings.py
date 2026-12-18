@@ -1,7 +1,7 @@
 import re
 import tomllib
 
-from catalog import LOCK, ROOT
+from catalog import ROOT
 from common import require, write_file
 
 EXAMPLE = (ROOT / 'config/site.example.toml').read_text('utf-8')
@@ -52,16 +52,16 @@ def roles(site):
         ['monitoring'] if site['monitoring']['enabled'] else [])
 
 
-def plan(site):
+def plan(site, lock):
     issuer, origin = ('https://' + site[role]['domain'] for role in ('sso', 'laslog'))
-    print(f"{site['site']['name']} · {LOCK['suite']} · {LOCK['channel']}，不代表生产放行")
-    print(f"1. install sso    单实例 {issuer}  V{LOCK['sso']['schema']}")
+    print(f"{site['site']['name']} · {lock['suite']} · {lock['channel']}，不代表生产放行")
+    print(f"1. install sso    单实例 {issuer}  V{lock['sso']['schema']}")
     print('   由身份服务管理员登记登录、资格查询和会话撤销同步，再交接私有 JSON。')
     print(f"   空闲 {site['session']['idle_days']} 天，绝对 {site['session']['absolute_days']} 天；核对登记保留期限。")
     for label, path in [('登录', '/login/oauth2/code/las-sso'), ('退出', '/logged-out'),
                         ('退出通知', '/internal/oidc/backchannel-logout')]:
         print(f'   {label}: {origin}{path}')
-    print(f"2. install laslog 单实例 {origin}  V{LOCK['laslog']['schema']}，独立删除台账格式 {LOCK['laslog']['ledger_format']}")
+    print(f"2. install laslog 单实例 {origin}  V{lock['laslog']['schema']}，独立删除台账格式 {lock['laslog']['ledger_format']}")
     if site['minecraft']['enabled']:
         print(f"configure plugin → {origin}/api/v1/gateway/  等候: {site['minecraft']['waiting_server'] or 'LimboAPI'}，"
               f"活动统计: {'开' if site['minecraft']['activity'] else '关'}")

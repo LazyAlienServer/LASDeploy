@@ -13,6 +13,7 @@ import secrets
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HOST = '127.0.0.1'
 SSO_DOMAIN = 'identity.ci.invalid'
 LOG_DOMAIN = 'community.ci.invalid'
+BROWSER_ID, ACCESS_ID, MACHINE_ID = 'laslog-ci-browser', 'laslog-ci-access', 'laslog-ci-sync'
 PG_USER = 'las_ci_admin'
 LEDGER_OWNER = 'laslog_ledger_owner'
 PROFILES = (
@@ -86,12 +88,12 @@ def process(stage, command, *, env, cwd, input_pipe=False, output_pipe=False, st
         raise Failed(f'{stage}: timed out') from None
 
 
-def run(stage, *command, env, cwd, data=None, timeout=120, probe=False, capture=False):
+def run(stage, *command, env, cwd, data=None, timeout=120, probe=False, capture=False, expected_exit=0):
     with process(stage, command, env=env, cwd=cwd, input_pipe=data is not None, output_pipe=capture) as child:
         output, _ = child.communicate(input=data, timeout=timeout)
         if probe and child.returncode:
             return None
-        require(child.returncode == 0, f'{stage}: exit {child.returncode}')
+        require(child.returncode == expected_exit, f'{stage}: exit {child.returncode}, expected {expected_exit}')
         return output if capture else True
 
 
@@ -146,9 +148,9 @@ def write_json(path, value):
     path.write_text(json.dumps(value, indent=2) + '\n', encoding='utf-8')
 
 
-def deploy(site, assets, env, *args):
+def deploy(site, assets, env, *args, expected_exit=0):
     run('LASDeploy ' + ' '.join(args[:2]), sys.executable, '-I', '-B', ROOT / 'lasdeploy',
-        '--site', site, '--assets', assets, *args, env=env, cwd=ROOT)
+        '--site', site, '--assets', assets, *args, env=env, cwd=ROOT, expected_exit=expected_exit)
 
 
 def install_identity(work, sso, site, assets, env, lock):
@@ -161,34 +163,73 @@ def install_identity(work, sso, site, assets, env, lock):
     deploy(site, assets, env, 'install', 'sso', '--root', sso, '--project', 'las-ci', '--kid', 'las-ci-signing',
            '--image', lock['sso']['reviewed_image'], '--db-image', 'sha256:' + '0' * 64,
            '--memory', '1g', '--cpus', '1', '--db-memory', '1g', '--db-cpus', '1', '--monitoring-hash-file', monitor,
-           '--browser-client-id', 'laslog-ci-browser', '--access-client-id', 'laslog-ci-access',
-           '--machine-id', 'laslog-ci-sync', '--audience', 'https://' + LOG_DOMAIN)
+           '--browser-client-id', BROWSER_ID, '--access-client-id', ACCESS_ID,
+           '--machine-id', MACHINE_ID, '--audience', 'https://' + LOG_DOMAIN)
     for name in ('browser-secret', 'access-secret'):
         (sso / 'registration' / name).write_text(secrets.token_hex(32) + '\n', encoding='ascii')
 
 
-def identity_handoff(work, sso, env, epoch):
-    # Exercise the shipped registration parsers with synthetic documents, not validated OP readback.
+def identity_handoff(sso, site, assets, env, epoch):
+    # Exercise the shipped parsers with private synthetic fixtures, not OP readback.
     registration = sso / 'registration'
-    plan = json.loads((registration / 'registration-plan.json').read_text('utf-8'))
-    issuer = plan['issuer']
+    plan = json.loads((registration / 'registration-plan.json').read_bytes())
+    session = tomllib.loads(site.read_text('utf-8'))['session']
+    issuer, origin = 'https://' + SSO_DOMAIN, 'https://' + LOG_DOMAIN
     internal_id = str(uuid4())
     discovery = {'issuer': issuer, 'backchannel_logout_supported': True, 'backchannel_logout_session_supported': True}
-    for key, suffix in (('authorization_endpoint', '/oauth2/authorize'), ('token_endpoint', '/oauth2/token'),
-                        ('jwks_uri', '/oauth2/jwks'), ('end_session_endpoint', '/connect/logout'),
-                        ('revocation_endpoint', '/oauth2/revoke')):
-        discovery[key] = issuer + suffix
+    endpoints = {}
+    for claim, key, suffix in (('AUTHORIZATION_URI', 'authorization_endpoint', '/oauth2/authorize'),
+                               ('TOKEN_URI', 'token_endpoint', '/oauth2/token'), ('JWK_SET_URI', 'jwks_uri', '/oauth2/jwks'),
+                               ('END_SESSION_URI', 'end_session_endpoint', '/connect/logout'),
+                               ('REVOCATION_URI', 'revocation_endpoint', '/oauth2/revoke')):
+        endpoints[claim] = discovery[key] = issuer + suffix
     write_json(registration / 'discovery.json', discovery)
     write_json(registration / 'browser-view.json', {**plan['browser'], 'status': 'ACTIVE', 'configVersion': 1, 'id': internal_id})
-    write_json(registration / 'access-view.json', {'clientId': plan['serviceAccessClientId'], 'clientType': 'FIRST_PARTY',
-                                                  'status': 'ACTIVE'})
-    write_json(registration / 'c2-enrollment.json', {'recipient': plan['c2']['recipient'], 'registered_client_id': internal_id,
-                                                     'max_session_absolute_days': plan['c2']['max_session_absolute_days']})
-    write_json(registration / 'c2-head.json', {'issuer': issuer, 'recipient': plan['c2']['recipient'], 'epoch': epoch,
+    write_json(registration / 'access-view.json', {'clientId': ACCESS_ID, 'clientType': 'FIRST_PARTY', 'status': 'ACTIVE'})
+    write_json(registration / 'c2-enrollment.json', {'recipient': BROWSER_ID, 'registered_client_id': internal_id,
+                                                     'max_session_absolute_days': session['absolute_days']})
+    write_json(registration / 'c2-head.json', {'issuer': issuer, 'recipient': BROWSER_ID, 'epoch': epoch,
                                                'oldest': 1, 'through': 0})
     shutil.copyfile(registration / 'c2-machine/machine.properties', registration / 'c2-machine-readback.properties')
-    run('synthetic identity handoff', sso / 'handoff', '--epoch', epoch, env=env, cwd=work)
-    return registration / 'laslog-sso.json'
+    expected = {'ISSUER': issuer, 'PUBLIC_ORIGIN': origin, **endpoints, 'CLIENT_ID': BROWSER_ID, 'SCOPES': 'openid,profile',
+                'SESSION_IDLE_TIMEOUT': f"PT{session['idle_days'] * 86400}S",
+                'SESSION_ABSOLUTE_TIMEOUT': f"P{session['absolute_days']}D", 'REVOCATION_SYNC_CLIENT_ID': MACHINE_ID,
+                'REVOCATION_SYNC_SECURITY_EPOCH': epoch, 'ACCESS_ENABLED': 'true', 'ACCESS_QUERY_BASE_URI': issuer,
+                'ACCESS_CLIENT_ID': ACCESS_ID}
+    for claim, name in (('CLIENT_SECRET', 'browser-secret'), ('ACCESS_CLIENT_SECRET', 'access-secret'),
+                        ('REVOCATION_SYNC_CLIENT_SECRET', 'c2-machine/machine-secret')):
+        expected[claim] = (registration / name).read_text('ascii').removesuffix('\n')
+    deploy(site, assets, env, 'access', 'laslog', '--root', sso, '--epoch', epoch)
+    handoff = registration / 'laslog-sso.json'
+    require(not handoff.is_symlink() and handoff.is_file() and stat.S_IMODE(handoff.stat().st_mode) == 0o600,
+            'LASLOG handoff did not produce a private file')
+    require(json.loads(handoff.read_bytes()) == {f'LASLOG_SSO_{key}': value for key, value in expected.items()},
+            'LASLOG handoff changed required claims or credentials')
+    return handoff
+
+
+def check_monitoring(work, template, assets, env, app_port):
+    # The export needs neither a proxy role nor private credential files.
+    site, export = work / 'monitoring.toml', work / 'monitoring'
+    site.write_text(template.replace('[monitoring]\nenabled = false', '[monitoring]\nenabled = true'), encoding='utf-8')
+    sso, laslog, node = f'{HOST}:19091', f'{HOST}:{app_port}', f'{HOST}:19100'
+    deploy(site, assets, env, 'export-monitoring', '--output', export, '--sso-metrics-address', sso,
+           '--laslog-health-address', laslog, '--node-exporter-address', node)
+    prometheus = (export / 'prometheus.yml').read_text('utf-8')
+    require(all(item in prometheus for item in (sso, f'http://{laslog}/actuator/health/liveness',
+                f'http://{laslog}/actuator/health/readiness', f'https://{SSO_DOMAIN}/login',
+                f'https://{LOG_DOMAIN}/login', 'file_sd_configs:', 'password_file: secrets/sso-metrics-password'))
+            and json.loads((export / 'node-exporters.json').read_bytes()) == [{'targets': [node]}]
+            and {job for job in re.findall(r'^\s*- job_name: (\S+)', prometheus, re.MULTILINE)} == {
+                'las-sso', 'laslog-readiness', 'laslog-liveness', 'las-hosts-linux', 'las-external-https'},
+            'monitoring export did not bind the standalone SSO, LASLOG and Linux targets')
+    alerting = (export / 'alertmanager.yml').read_text('utf-8')
+    grafana = (export / 'grafana.ini').read_text('utf-8')
+    require('url_file: secrets/alert-webhook-url' in alerting and 'credentials_file: secrets/alert-webhook-token' in alerting
+            and 'admin_password = $__file{secrets/grafana-admin-password}' in grafana
+            and not re.search(r'^\s*(?:password|url|credentials):', prometheus + '\n' + alerting, re.MULTILINE)
+            and not any(os.path.lexists(export / name) for name in ('secrets', 'start', 'check-config')),
+            'monitoring export must reference private files without emitting credentials or runtime commands')
 
 
 def await_ready(child, stage, probe, timeout):
@@ -311,12 +352,76 @@ def application(work, website, sso, plugin, pg_env, env, app_port, args, lock, f
         require(child.poll() is None, 'LASLOG exited before shutdown')
 
 
+def check_website_upgrade(work, website, site, assets, env, version, registered):
+    names = ('installation.json', 'overrides.toml', 'website.json', 'nginx.conf', 'compose.env',
+             'config/application.yml', 'config/host-tool.yml', 'release/deploy/configure.toml',
+             'minecraft.yml', 'compose.minecraft.yml')
+    original = {name: (website / name).read_bytes() for name in names}
+    binding = json.loads(original['website.json'])
+    web, storage = Path(binding['web_root']), Path(binding['storage'])
+    external = (Path(binding[key]) for key in ('handoff', 'service_file', 'tls_cert', 'tls_key'))
+    passfiles = (work / (name + '.pass') for name, _, _ in PROFILES)
+    preserved = {path: path.read_bytes() for path in (*external, *passfiles, web / 'index.html')}
+    profile = json.loads(original['config/application.yml'])['laslog']
+    store_id = profile['work']['storage']['id']
+    marker = storage / '.laslog-store-id'
+    require(not marker.is_symlink() and marker.is_file(),
+            'LASLOG startup did not leave a real storage identity marker; refusing upgrade acceptance')
+    preserved[marker] = marker.read_bytes()
+    require(preserved[marker] == (store_id + '\n').encode('ascii') and registered.strip() == store_id
+            and profile['work']['storage']['root'] == str(storage)
+            and profile['server-deletion']['ledger']['id'] == binding['ledger_id'],
+            'stopped LASLOG has mismatched database, ledger or storage identity')
+
+    def unchanged():
+        return (all((website / name).read_bytes() == data for name, data in original.items())
+                and all(path.read_bytes() == data for path, data in preserved.items()))
+
+    output = work / 'website-upgrade'
+    command = ('update', 'laslog', '--root', website, '--output', output, '--same-version')
+    deploy(site, assets, env, *command)
+    require(not os.path.lexists(output) and unchanged(), 'cancelling LASLOG update retained files or changed the original')
+    rejected = work / 'unsafe-website-answers.json'
+    # An existing, published root is never a valid destination. Do not disturb the prior installation to test rejection.
+    write_json(rejected, {'web_root': str(web)})
+    deploy(site, assets, env, *command, '--answers', rejected, '--confirm', 'prepare', expected_exit=1)
+    require(not os.path.lexists(output) and unchanged(), 'LASLOG update rejection retained files or changed the original')
+    deploy(site, assets, env, *command, '--confirm', 'prepare')
+
+    candidate, backup = output / 'candidate', output / 'backup'
+    new_web = web.with_name(web.name + '-' + version)
+    new_binding = json.loads((candidate / 'website.json').read_bytes())
+    binding.pop('ledger_owner')
+    require(new_binding == {**binding, 'web_root': str(new_web)} and not os.path.lexists(new_web),
+            'LASLOG upgrade changed a deployment binding or published the candidate')
+    require(all(json.loads((candidate / name).read_bytes()) == json.loads(original[name])
+                for name in ('config/application.yml', 'config/host-tool.yml', 'minecraft.yml')),
+            'LASLOG upgrade did not preserve custody, Minecraft keys, ledger or storage configuration')
+    compose = (candidate / 'compose.env').read_text('utf-8').splitlines()
+    minecraft_mount, = json.loads((candidate / 'compose.minecraft.yml').read_bytes())['services']['laslog']['volumes']
+    nginx = (candidate / 'nginx.conf').read_text('utf-8')
+    require({f'LASLOG_STORAGE={storage}', f'LASLOG_CONFIG_DIR={candidate / "config"}'} <= set(compose)
+            and minecraft_mount['source'] == str(candidate / 'minecraft.yml') and minecraft_mount['read_only'] is True
+            and all(item in nginx for item in (f'root {new_web};', f'ssl_certificate {binding["tls_cert"]};',
+                                               f'ssl_certificate_key {binding["tls_key"]};')),
+            'LASLOG candidate retained stale mounts or lost its TLS or static path bindings')
+    require(not any(os.path.lexists(candidate / name) for name in ('install-ledger', 'prepare-site'))
+            and 'ledger_owner' not in tomllib.loads((candidate / 'overrides.toml').read_text('utf-8')),
+            'LASLOG upgrade must not retain fresh installation commands or ledger owner options')
+    prepared = json.loads((output / 'prepared.json').read_bytes())
+    require(prepared['source'] == str(website) and prepared['from'] == prepared['versions'] == {'laslog': version}
+            and prepared['backup'] == {name: hashlib.sha256(data).hexdigest() for name, data in original.items()}
+            and {path.relative_to(backup).as_posix() for path in backup.rglob('*') if not path.is_dir()} == original.keys()
+            and all((backup / name).read_bytes() == data for name, data in original.items()) and unchanged(),
+            'LASLOG upgrade backup did not exactly preserve the original managed configuration')
+
+
 def verify(work, args, lock):
     pg, nginx, openssl, env, plugin_env = toolchain(work)
     site = work / 'site.toml'
-    template = (ROOT / 'config/site.example.toml').read_text('utf-8')
-    site.write_text(template.replace('sso.example.org', SSO_DOMAIN).replace('community.example.org', LOG_DOMAIN)
-                    .replace('[minecraft]\nenabled = false', '[minecraft]\nenabled = true'), encoding='utf-8')
+    template = (ROOT / 'config/site.example.toml').read_text('utf-8').replace(
+        'sso.example.org', SSO_DOMAIN).replace('community.example.org', LOG_DOMAIN)
+    site.write_text(template.replace('[minecraft]\nenabled = false', '[minecraft]\nenabled = true'), encoding='utf-8')
     require(tomllib.loads(site.read_text('utf-8'))['minecraft']['enabled'] is True, 'could not enable Minecraft in site template')
     deploy(site, args.assets, env, 'validate')
     facts = {'suite': lock['suite'], 'postgres': '18.4', 'laslogJava': 21, 'stockPluginJava': 25,
@@ -340,6 +445,7 @@ def verify(work, args, lock):
     storage.mkdir(mode=0o700)
     used = set()
     pg_port, app_port, nginx_port = (fresh_port(used) for _ in range(3))
+    check_monitoring(work, template, args.assets, env, app_port)
     ledger_id = str(uuid4())
     with database(pg, work, pg_port, env) as (service_file, pg_env), ExitStack() as stack:
         epoch = '0'
@@ -347,11 +453,16 @@ def verify(work, args, lock):
             from runtime import issuer
 
             epoch = stack.enter_context(issuer(work, sso, pg_env))
-        handoff = identity_handoff(work, sso, env, epoch)
+        handoff = identity_handoff(sso, site, args.assets, env, epoch)
         db_args = ('--psql', (pg / 'psql').resolve(), '--service-file', service_file, '--ledger-id', ledger_id)
         deploy(site, args.assets, env, 'install', 'laslog', '--root', website, '--handoff', handoff, *db_args,
                '--storage', storage, '--web-root', web, '--tls-cert', tls_cert, '--tls-key', tls_key,
                '--ledger-owner', LEDGER_OWNER)
+        if 'LAS_CI_LOADED_IMAGE' in os.environ or 'LAS_CI_LOADED_JAR' in os.environ:
+            run('match loaded image and extracted JAR', sys.executable, '-E', '-s', '-B',
+                website / 'release/deploy/website.py', 'verify-image', '--id', os.environ['LAS_CI_LOADED_IMAGE'],
+                '--tag', 'laslog:' + lock['laslog']['version'], '--jar-sha256', os.environ['LAS_CI_LOADED_JAR'],
+                env=env, cwd=work)
         run('install deletion ledger', website / 'install-ledger', '--confirm', 'clean-install', env=env, cwd=work)
         run('prepare LASLOG site', website / 'prepare-site', env=env, cwd=work)
         run('publish static files', website / 'publish-static', env=env, cwd=work)
@@ -374,6 +485,11 @@ def verify(work, args, lock):
                  'BUSINESS_CHECKPOINT=0 REPLAY_PENDING=0', 'FLYWAY_PENDING=0'} <= set(output.splitlines()),
                 'migration version, fresh ledger or replay checkpoint does not match the candidate')
         facts['database'] = {'schema': schema, 'ledgerFormat': ledger_format, 'ledgerHead': 0, 'replayCheckpoint': 0}
+        registered = run('read persisted LASLOG volume identity', pg / 'psql', '-XAtw', '-v', 'ON_ERROR_STOP=1',
+                         '-d', PROFILES[0][1], '-c', 'SELECT store_id FROM laslog.content_file_store WHERE singleton',
+                         env=pg_env, cwd=work, timeout=5, capture=True)
+    check_website_upgrade(work, website, site, args.assets, env, lock['laslog']['version'], registered)
+    facts['configuration'] = {'handoff': True, 'monitoring': True, 'upgrade': True, 'failureProtection': True}
     return facts
 
 

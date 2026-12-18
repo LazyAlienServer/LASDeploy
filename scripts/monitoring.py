@@ -9,8 +9,7 @@ import subprocess
 from urllib.parse import urlencode, urlsplit
 from zipfile import BadZipFile, ZipFile
 
-from catalog import LOCK
-from common import private_file, require, run, write_file
+from common import outside_git, private_file, require, run, write_file
 
 
 LOOPBACK = "127.0.0.1"
@@ -20,23 +19,46 @@ BLACKBOX = 9115
 GRAFANA = 3000
 DATASOURCE = "las-prometheus"
 SECRETS = (
-    ("sso-metrics-password", "SSO 监控原密码（不是 bcrypt 哈希）"),
-    ("alert-webhook-url", "告警 Webhook 地址（地址不得包含凭据）"),
-    ("alert-webhook-token", "告警 Webhook Bearer Token（不含 Bearer 前缀）"),
-    ("grafana-admin-password", "Grafana 初始管理员密码"),
+    ("sso-metrics-password", "SSO 监控原密码", "SSO 监控原密码（不是 bcrypt 哈希）"),
+    ("alert-webhook-url", "告警 Webhook 地址", "告警 Webhook 地址（地址不得包含凭据）"),
+    ("alert-webhook-token", "告警 Webhook 令牌", "告警 Webhook Bearer Token（不含 Bearer 前缀）"),
+    ("grafana-admin-password", "Grafana 初始管理员密码", "Grafana 初始管理员密码"),
+)
+_GRAFANA_ASSETS = (
+    "dashboards/las-sso.json", "dashboards/laslog.json",
+    "provisioning/dashboards/las.yml", "provisioning/datasources/prometheus.yml",
+)
+_CONFIG_FILES = (
+    "prometheus.yml", "node-exporters.json", "alertmanager.yml", "blackbox.yml",
+    "laslog-alerts.yml", "laslog-alerts.test.yml", "las-sso-alerts.yml", "las-sso-alerts.test.yml",
+    "grafana.ini", *_GRAFANA_ASSETS,
+)
+NODE_EXPORTER_DEFAULT = f"{LOOPBACK}:9100"
+OPTIONS = (
+    *((f"{name}-file", f"{label}文件", f"{description}的 0600 私有文件", {"required": True, "type": Path})
+      for name, label, description in SECRETS),
+    ("sso-metrics-address", "SSO 指标采集地址", "SSO 私有指标的本机回环转发地址（默认 127.0.0.1:9091）",
+     {"default": f"{LOOPBACK}:9091"}),
+    ("laslog-health-address", "LASLOG 健康采集地址", "LASLOG 私有健康端口或本机回环转发地址（默认 127.0.0.1:8090）",
+     {"default": f"{LOOPBACK}:8090"}),
+    ("node-exporter-address", "主机指标采集地址", f"node_exporter 的本机回环地址；可重复，默认 {NODE_EXPORTER_DEFAULT}",
+     {"action": "append"}),
 )
 
 
 def add_options(parser):
-    for name, description in SECRETS:
-        parser.add_argument(f"--{name}-file", required=True, type=Path,
-                            help=f"{description}的 0600 私有文件")
-    parser.add_argument("--sso-metrics-address", default=f"{LOOPBACK}:9091",
-                        help="SSO 私有指标的本机回环转发地址（默认 127.0.0.1:9091）")
-    parser.add_argument("--laslog-health-address", default=f"{LOOPBACK}:8090",
-                        help="LASLOG 私有健康端口或本机回环转发地址（默认 127.0.0.1:8090）")
-    parser.add_argument("--node-exporter-address", action="append",
-                        help="node_exporter 的本机回环地址；可重复，默认 127.0.0.1:9100")
+    for name, label, description, kwargs in OPTIONS:
+        parser.add_argument(f"--{name}", help=description, **kwargs)
+
+
+def config_files(root) -> list[Path]:
+    """List managed configuration paths, including missing files for change detection."""
+    outside_git(root)
+    paths = [root / name for name in _CONFIG_FILES]
+    for path in paths:
+        outside_git(path)
+        require(not path.exists() or path.is_file(), "监控配置路径须指向普通文件。")
+    return paths
 
 
 def _address(value):
@@ -44,6 +66,17 @@ def _address(value):
     require(match is not None and int(match[1]) <= 65535,
             "监控采集地址必须为 127.0.0.1:端口（1 至 65535）；异机请先安排私有回环转发")
     return value
+
+
+def targets(args):
+    sso = _address(args.sso_metrics_address)
+    laslog = _address(args.laslog_health_address)
+    hosts = [_address(value) for value in args.node_exporter_address or [NODE_EXPORTER_DEFAULT]]
+    addresses = {sso, laslog, *hosts}
+    require(len(addresses) == 2 + len(hosts), "SSO、LASLOG 与各主机 exporter 须使用不同的回环端口，同一主机只列一次")
+    require(not addresses.intersection(f"{LOOPBACK}:{port}" for port in (PROMETHEUS, ALERTMANAGER, BLACKBOX, GRAFANA)),
+            "私有采集地址不得占用本机监控监听端口 9090、9093、9115 或 3000")
+    return sso, laslog, hosts
 
 
 def _secret(path, description):
@@ -96,8 +129,8 @@ def _write_json(path, value):
     write_file(path, json.dumps(value, ensure_ascii=False, indent=2) + "\n")
 
 
-def _grafana(root, dashboard):
-    for name in ("dashboards", "provisioning", "provisioning/dashboards", "provisioning/datasources", "grafana-data"):
+def _grafana(root, dashboard, password_file):
+    for name in ("dashboards", "provisioning", "provisioning/dashboards", "provisioning/datasources"):
         (root / name).mkdir(mode=0o700)
     write_file(root / "dashboards/las-sso.json", dashboard)
     source = {"type": "prometheus", "uid": DATASOURCE}
@@ -132,7 +165,7 @@ http_port = {GRAFANA}
 
 [security]
 admin_user = admin
-admin_password = $__file{{{root / 'secrets/grafana-admin-password'}}}
+admin_password = $__file{{{password_file}}}
 
 [auth.anonymous]
 enabled = false
@@ -204,29 +237,15 @@ def _public_targets(site):
     return [f"https://{site[service]['domain']}/login" for service in ("sso", "laslog")]
 
 
-def install(args, site, inputs, root):
-    # Grafana file-provider expressions use braces and do not escape paths.
-    require(not any(char in str(root) for char in "${}\r\n"), "监控运行目录路径不能包含 $、大括号或换行")
-    sso = _address(args.sso_metrics_address)
-    laslog = _address(args.laslog_health_address)
-    hosts = [_address(value) for value in args.node_exporter_address or [f"{LOOPBACK}:9100"]]
-    targets = [sso, laslog, *hosts]
-    require(len(set(targets)) == len(targets), "SSO、LASLOG 与各主机 exporter 须使用不同的回环端口，同一主机只列一次")
-    require(not set(targets).intersection(f"{LOOPBACK}:{port}" for port in (PROMETHEUS, ALERTMANAGER, BLACKBOX, GRAFANA)),
-            "私有采集地址不得占用本机监控监听端口 9090、9093、9115 或 3000")
+def _configure(args, site, inputs, root, grafana_password_file):
+    sso, laslog, hosts = targets(args)
     log_files = _release_files(inputs["laslog"], "deploy/monitoring/", (
         "prometheus.yml.example", "alertmanager.yml.example", "blackbox.yml.example",
         "laslog-alerts.yml", "laslog-alerts.test.yml",
     ))
-    sso_files = _release_files(inputs["sso"], LOCK["sso"]["version"] + "/deploy/monitoring/", (
+    sso_files = _release_files(inputs["sso"], args.lock["sso"]["version"] + "/deploy/monitoring/", (
         "las-sso-alerts.yml", "las-sso-alerts.test.yml", "grafana-dashboard.json",
     ))
-    (root / "secrets").mkdir(mode=0o700)
-    for name, description in SECRETS:
-        value = _secret(getattr(args, name.replace("-", "_") + "_file"), description)
-        _validate_secret(name, value)
-        write_file(root / "secrets" / name, value + "\n")
-
     # Preserve the release scrape jobs/rule selectors; add the second rule set and replace the host inventory.
     sso_login, laslog_login = _public_targets(site)
     require(sso_login != laslog_login, "SSO 与 LASLOG 须使用不同公网域名，以分别拨测两个登录端点")
@@ -249,22 +268,60 @@ def install(args, site, inputs, root):
     prometheus = (prometheus[:start] + "  - job_name: las-hosts-linux\n"
                   "    follow_redirects: false\n"
                   "    file_sd_configs:\n      - files: [node-exporters.json]\n\n" + prometheus[end:])
-    write_file(root / "prometheus.yml", prometheus)
+    write_file(root / "prometheus.yml", prometheus.replace(
+        "# Copy outside the repository, replace all placeholder hostnames/ports/secrets, and validate with:",
+        "# Supply the referenced private password file separately, and validate with:",
+    ))
     _write_json(root / "node-exporters.json", [{"targets": hosts}])
 
-    write_file(root / "alertmanager.yml", _render(log_files["alertmanager.yml.example"], (
+    alertmanager = _render(log_files["alertmanager.yml.example"], (
         ("url: https://alerts.example/hooks/las", "url_file: secrets/alert-webhook-url"),
         ("        http_config:\n", "        http_config:\n          follow_redirects: false\n"),
         ("/run/secrets/las-alert-webhook-token", "secrets/alert-webhook-token"),
-    )))
+    ))
+    write_file(root / "alertmanager.yml", alertmanager.replace(
+        "# Copy outside the repository, replace the placeholder receiver with a real on-call channel\n"
+        "# (for example email_configs, telegram_configs, or an authenticated webhook), and validate with:",
+        "# Supply the referenced private Webhook files separately, and validate with:",
+    ).replace(
+        "# Replace with your real private alert relay / notification endpoint.",
+        "# Read the real private alert relay / notification endpoint from a separate file.",
+    ))
     write_file(root / "blackbox.yml", log_files["blackbox.yml.example"])
     for files, base in ((log_files, "laslog-alerts"), (sso_files, "las-sso-alerts")):
         for suffix in (".yml", ".test.yml"):
             name = base + suffix
             write_file(root / name, files[name])
-    for name in ("prometheus-data", "alertmanager-data"):
+    _grafana(root, sso_files["grafana-dashboard.json"], grafana_password_file)
+
+
+def export(args, site, inputs, root):
+    """Render config for an existing monitoring environment without touching credentials."""
+    outside_git(root)
+    require(root.is_dir() and not any(root.iterdir()), "监控导出目标须为新建的空目录，不覆盖现有配置。")
+    _configure(args, site, inputs, root, "secrets/grafana-admin-password")
+    print(f"监控配置已导出到 {root}；未读取或写入凭据，也未修改或启动服务。")
+    print("请在部署位置单独创建以下 UTF-8 单行私有文件，禁止将值写入配置文件。"
+          "在 Linux 使用 0600；在 Windows 使用仅授权账号可读的 ACL。")
+    for name, _, description in SECRETS:
+        print(f"  secrets/{name} · {description}")
+    print("请让 Alertmanager 和 Grafana 以部署目录为工作目录，或在各自配置中改用私有文件的绝对路径。")
+    print("请在现有 Grafana 环境中将 LAS_MONITORING_ROOT 设为部署目录的绝对路径，"
+          "并合并 provisioning 下的配置；不要覆盖现有 Grafana 数据。")
+    print("应用前请用 promtool、amtool 和 blackbox_exporter 校验配置，并安排回环采集或私有回环转发；不要公开监控端口。")
+
+
+def install(args, site, inputs, root):
+    # Grafana file-provider expressions use braces and do not escape paths.
+    require(not any(char in str(root) for char in "${}\r\n"), "监控运行目录路径不能包含 $、大括号或换行")
+    _configure(args, site, inputs, root, root / "secrets/grafana-admin-password")
+    (root / "secrets").mkdir(mode=0o700)
+    for name, _, description in SECRETS:
+        value = _secret(getattr(args, name.replace("-", "_") + "_file"), description)
+        _validate_secret(name, value)
+        write_file(root / "secrets" / name, value + "\n")
+    for name in ("prometheus-data", "alertmanager-data", "grafana-data"):
         (root / name).mkdir(mode=0o700)
-    _grafana(root, sso_files["grafana-dashboard.json"])
     _scripts(root)
     print("已生成监控配置，未启动服务。请进入监控目录先运行 ./check-config，再分别运行 ./start blackbox、alertmanager、prometheus、grafana。")
     print("请先将 SSO 私有网络的 sso:9091 安全转发到配置的本机回环地址；异机 LASLOG 与 node_exporter 同样使用私有回环转发。禁止通过公网反代暴露监控或健康端点。")
@@ -301,12 +358,11 @@ def _samples(expr, description, *, expected=None, predicate=lambda value: value 
 
 
 def doctor(args, site, root):
-    for name, description in SECRETS:
+    for name, _, description in SECRETS:
         _validate_secret(name, _secret(root / "secrets" / name, description))
     try:
         run([root / "check-config"], cwd=root)
-        for path in ("dashboards/las-sso.json", "dashboards/laslog.json",
-                     "provisioning/dashboards/las.yml", "provisioning/datasources/prometheus.yml"):
+        for path in _GRAFANA_ASSETS:
             json.loads((root / path).read_text(encoding="utf-8"))
         require((root / "grafana.ini").is_file(), "Grafana 配置缺失，请检查监控目录")
         hosts = json.loads((root / "node-exporters.json").read_text(encoding="utf-8"))[0]["targets"]

@@ -152,7 +152,11 @@ def resolve(versions, folder):
         assets['plugin'] = proxy.entry(f'LASVCPlugin-{plugin}-stock-all.jar')
         assets['properties'] = proxy.entry('gateway.properties.example')
         assets['plugin_info'] = proxy.entry('version.json')
-        with ZipFile(download(assets['laslog'], folder)) as bundle:
+        # A legacy site must stay on its matching installer, never become a new recommendation.
+        import website as site_tool
+        website_zip = download(assets['laslog'], folder)
+        site_tool.description(website_zip)
+        with ZipFile(website_zip) as bundle:
             meta = json.loads(bundle.read('provenance/release.json'))
         require(all(meta.get(key) == website.receipt[key] for key in ('component', 'commit', 'version', 'runId')),
                 'LASLOG ZIP and publication receipt are from different runs')
