@@ -1,16 +1,23 @@
-"""Exercise the unpacked LASDeploy launcher against the published P5 combination."""
+"""Check shipped documentation offline and exercise the portable launcher against the P5 combination."""
 import argparse
+from collections import Counter
 from hashlib import file_digest
 from http.client import HTTPException
 import json
 import os
 from pathlib import Path
+import posixpath
+import re
+import runpy
+import shlex
 import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import tomllib
+from urllib.parse import unquote, urlsplit
 from urllib.request import Request, build_opener
+from zipfile import BadZipFile, ZipFile
 
 TAG = 'las-set-533a4af407b4722b-652a6684d716'
 ARCHIVE_SHA = '29006233c96393842d33adc0bde2eac0b4764da280b6d02d750708f7e78ce6f9'
@@ -25,6 +32,10 @@ ASSETS = {
 }
 CONFIG = Path('plugins/lasvcplugin/gateway.properties')
 ORIGIN = 'https://community.lasdeploy.test'
+FENCE = re.compile(r'^\s*(`{3,}|~{3,})\s*(\S*)')
+HEADING = re.compile(r'^ {0,3}#{1,6}\s+(.+?)(?:\s+#+)?\s*$')
+LINK = re.compile(r'\]\(\s*(<[^>]+>|[^\s)]+)(?:\s+"[^"]*")?\s*\)')
+CLI = re.compile(r'^(?:ld|python3? (?:-B )?(?:LASDeploy/|\./)?lasdeploy|[.][/\\]lasdeploy(?:\.exe)?)(?=\s|$)')
 
 
 def fail(message):
@@ -36,6 +47,92 @@ def check(condition, message):
         fail(message)
 
 
+def read_guide(path):
+    anchors, links, commands = set(), [], []
+    headings = Counter()
+    fence, language, pending = '', '', ''
+    for number, line in enumerate(path.read_text('utf-8').splitlines(), 1):
+        marker = FENCE.match(line)
+        if marker and not fence:
+            fence, language = marker.groups()
+        elif fence:
+            if marker and marker[1].startswith(fence) and not marker[2]:
+                check(not pending, f'{path}:{number}: unfinished command continuation')
+                fence = ''
+            elif language in ('bash', 'sh', 'powershell'):
+                line = line.strip()
+                if not pending:
+                    command = CLI.match(line)
+                    if not command:
+                        continue
+                    start = number
+                    line = line[command.end():].lstrip()
+                if line.endswith('\\'):
+                    pending += line[:-1] + ' '
+                else:
+                    commands.append((start, shlex.split(pending + line, comments=True)))
+                    pending = ''
+        else:
+            anchors.update(re.findall(r'<a (?:name|id)="([^"]+)"', line))
+            heading = HEADING.match(line)
+            if heading:
+                # The guides use GitHub heading IDs: drop punctuation, retain Unicode and hyphens.
+                slug = re.sub(r'[^\w -]', '', heading[1].strip().lower()).replace(' ', '-')
+                number_seen = headings[slug]
+                anchor = f'{slug}-{number_seen}' if number_seen else slug
+                while anchor in anchors:
+                    number_seen += 1
+                    anchor = f'{slug}-{number_seen}'
+                headings[slug] = number_seen + 1
+                anchors.add(anchor)
+            links.extend((number, link.strip('<>')) for link in LINK.findall(re.sub(r'`[^`]*`', '', line)))
+    check(not fence, f'{path}: unclosed code fence')
+    return anchors, links, commands
+
+
+def verify_docs(root, entry, command, work):
+    # Load the parser from the checked delivery before bundle imports the checkout's modules.
+    parser = runpy.run_path(str(entry))['parser']()
+    from bundle import TOOLS, check_doc_delivery
+
+    shipped = set(TOOLS) | {'versions/candidate.toml'}
+    check_doc_delivery(name for name in shipped if (root / name).is_file())
+    guides = {'README.md', *(path.relative_to(root).as_posix() for path in (root / 'docs').rglob('*.md'))}
+    check(guides <= shipped, 'Guides missing from the distribution manifest: ' + ', '.join(sorted(guides - shipped)))
+    parsed = {name: read_guide(root / name) for name in sorted(guides)}
+    example = {}
+    for name, (_, links, commands) in parsed.items():
+        for line, link in links:
+            url = urlsplit(link)
+            if url.scheme or url.netloc:
+                continue
+            target = posixpath.normpath(posixpath.join(posixpath.dirname(name), unquote(url.path))) if url.path else name
+            check(target in shipped and (root / target).is_file(),
+                  f'{name}:{line}: missing distributed link target: {link}')
+            actual = root
+            for part in target.split('/'):
+                check(part in {child.name for child in actual.iterdir()}, f'{name}:{line}: wrong link casing: {link}')
+                actual /= part
+            if url.fragment:
+                check(target in parsed and unquote(url.fragment) in parsed[target][0], f'{name}:{line}: missing section: {link}')
+        for line, args in commands:
+            try:
+                options = parser.parse_args(args)
+            except SystemExit as error:
+                if error.code:
+                    fail(f'{name}:{line}: invalid LASDeploy example: {shlex.join(args)}')
+                continue  # --help exits without running any tool action.
+            if name == 'docs/configuration.md' and options.command in ('init', 'validate'):
+                check(options.site is None and options.command not in example and
+                      (options.command != 'validate' or options.site_only),
+                      f'{name}:{line}: expect one example per command using the current directory and site-only validation')
+                example[options.command] = args
+    check(list(example) == ['init', 'validate'], 'Configuration guide must show init followed by validate --site-only')
+    run = cli(command, work / 'docs', offline=True)
+    run('Initialize site using the configuration guide', *example['init'])
+    run('Validate the resulting site using the configuration guide', *example['validate'], expect='站点配置有效')
+
+
 def digest(path):
     with path.open('rb') as stream:
         return file_digest(stream, 'sha256').hexdigest()
@@ -45,7 +142,7 @@ def contents(root):
     return {p.relative_to(root).as_posix(): None if p.is_dir() else digest(p) for p in root.rglob('*')}
 
 
-def cli(launcher, cwd, *, offline=False):
+def cli(command, cwd, *, offline=False):
     cwd.mkdir()
     env = {**os.environ, 'LASDEPLOY_HOME': str(cwd / 'home')}
     if offline:
@@ -54,7 +151,7 @@ def cli(launcher, cwd, *, offline=False):
 
     def invoke(label, *args, expect='', fails=False, **overrides):
         try:
-            result = subprocess.run([launcher, *args], cwd=cwd, env={**env, **overrides}, timeout=240,
+            result = subprocess.run([*command, *args], cwd=cwd, env={**env, **overrides}, timeout=240,
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         except (OSError, subprocess.TimeoutExpired):
             fail(f'{label}: could not launch or timed out')
@@ -173,7 +270,7 @@ def update(run, assets, work, values):
 
 
 def verify(launcher, archive, work):
-    smoke = cli(launcher, work / 'smoke')
+    smoke = cli((launcher,), work / 'smoke')
     smoke('Self-contained launcher help', '--help', expect='usage:', PATH='')
     smoke('Initialize blank site', 'init', '--sso-domain', 'login.lasdeploy.test', '--laslog-domain', 'community.lasdeploy.test')
     smoke('Validate public site without assets', 'validate', '--site-only', expect='站点配置有效')
@@ -182,7 +279,7 @@ def verify(launcher, archive, work):
     data['minecraft'].update(enabled=True, waiting_server='ci-lobby')
     site.write_text('\n'.join(f'[{section}]\n' + ''.join(f'{k} = {json.dumps(v, ensure_ascii=False)}\n' for k, v in fields.items())
                               for section, fields in data.items()), encoding='utf-8')
-    online = cli(launcher, work / 'online')
+    online = cli((launcher,), work / 'online')
     assets = work / 'online-assets'
     online('Download official plugin-only combination', '--assets', assets, 'download', 'plugin', '--tag', TAG)
     root = work / 'configured'
@@ -192,7 +289,7 @@ def verify(launcher, archive, work):
     check(contents(root) == installed, 'Checking for updates modified the installed plugin')
     update(online, assets, work, values)
     if archive is not None:
-        offline = cli(launcher, work / 'offline', offline=True)
+        offline = cli((launcher,), work / 'offline', offline=True)
         assets, rejected = work / 'offline-assets', work / 'rejected-assets'
         offline('Reject wrong offline archive digest', '--assets', rejected, 'import', 'plugin', archive,
                 '--sha256', '0' * 64, fails=True, expect='SHA-256 不符')
@@ -200,7 +297,7 @@ def verify(launcher, archive, work):
         offline('Import plugin offline', '--assets', assets, 'import', 'plugin', archive, '--sha256', ARCHIVE_SHA)
         configure(offline, assets, site, work / 'offline-configured')
         if sys.platform == 'linux':
-            legacy = cli(launcher, work / 'legacy', offline=True)
+            legacy = cli((launcher,), work / 'legacy', offline=True)
             assets, root = work / 'legacy-assets', work / 'legacy-root'
             legacy('Import legacy LASLOG offline', '--assets', assets, 'import', 'laslog', archive, '--sha256', ARCHIVE_SHA)
             legacy('Direct legacy LASLOG users to the old installer', '--assets', assets, 'configure', 'laslog',
@@ -209,18 +306,37 @@ def verify(launcher, archive, work):
 
 
 if __name__ == '__main__':
+    # Parsing a documented --help prints localized text to the runner's redirected output.
+    sys.stdout.reconfigure(encoding='utf-8')
+    sys.stderr.reconfigure(encoding='utf-8')
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--launcher', required=True, type=Path, help='unpacked launcher under a path containing spaces')
-    parser.add_argument('--archive', type=Path, help='published P5 offline combination ZIP')
+    parser.add_argument('--launcher', type=Path, help='unpacked launcher under a path containing spaces')
+    parser.add_argument('--archive', type=Path, help='offline ZIP: check guide inventory with --docs-only; otherwise use the published P5 ZIP')
+    parser.add_argument('--docs-only', action='store_true', help='check source docs, or unpacked docs with --launcher')
     args = parser.parse_args()
+    if not args.docs_only and args.launcher is None:
+        parser.error('use --docs-only or specify --launcher for full acceptance')
     try:
-        launcher = args.launcher.resolve(strict=True)
+        launcher = args.launcher.resolve(strict=True) if args.launcher is not None else None
         archive = args.archive.resolve(strict=True) if args.archive is not None else None
-        check(launcher.is_file() and ' ' in str(launcher), '--launcher must name an unpacked launcher on a path with spaces')
+        if launcher:
+            check(launcher.is_file() and ' ' in str(launcher), '--launcher must name an unpacked launcher on a path with spaces')
+            root, entry, command = launcher.parent, launcher.with_name('lasdeploy.py'), (launcher,)
+        else:
+            root = Path(__file__).resolve().parents[1]
+            entry = root / 'lasdeploy'
+            command = (sys.executable, '-E', '-s', '-B', '-X', 'utf8', entry)
         with TemporaryDirectory(prefix='lasdeploy-ci-', dir='/tmp' if sys.platform == 'linux' else None) as tmp:
             work = Path(tmp).resolve()
             check(not any((p / '.git').exists() for p in (work, *work.parents)), 'Temporary directory must be outside Git')
-            verify(launcher, archive, work)
-    except (OSError, ValueError, KeyError, TypeError):
-        fail('missing, malformed or unreadable test files')
-    print('Portable delivery acceptance passed.')
+            verify_docs(root, entry, command, work)
+            if not args.docs_only:
+                verify(launcher, archive, work)
+            elif archive is not None:
+                from bundle import check_doc_delivery
+
+                with ZipFile(archive) as bundle:
+                    check_doc_delivery(bundle.namelist(), prefix='LASDeploy/')
+    except (OSError, ValueError, KeyError, TypeError, BadZipFile) as error:
+        fail(str(error))
+    print('Documentation verification passed.' if args.docs_only else 'Portable delivery acceptance passed.')

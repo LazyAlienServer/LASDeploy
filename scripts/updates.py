@@ -355,4 +355,4 @@ def execute(args, confirm=None):
         return
     print('已准备，未切换。备份仅含配置，不代替数据库、作品卷、外部秘密或日志备份。请私密保管。')
     if role in SWITCHABLE:
-        print(f'完成手动切换和检查后，选择“确认已切换的网站或代理插件”，升级输出目录：{output}')
+        print(f'完成手动切换和检查后，选择“检查与更新 → 确认已切换的网站或代理插件”，升级输出目录：{output}')

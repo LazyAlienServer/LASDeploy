@@ -1,0 +1,75 @@
+# 安装与部署
+
+首次建站按 **LAS SSO → LASLOG** 的顺序安装。已有身份服务？请管理员提供 `laslog-sso.json`，直接从[网站](#网站)开始。只建网站不用安装游戏插件。
+
+**已有实例请走[更新流程](operations.md#升级及数据保护)，不要重新初始化。** LASLOG RC1、RC2 没有新版配置入口：RC1 用[原安装指南](https://github.com/LazyAlienServer/LASLOG/blob/v0.1.0-rc.1/docs/releases/0.1.0-rc.1.md)，RC2 用[原离线包及包内指南](https://github.com/LazyAlienServer/LASDeploy/releases/tag/las-set-533a4af407b4722b-652a6684d716)。导入旧包成功不代表新版向导能配置它；拒绝时保留原安装和发行材料，不补写配置描述或安装记录。
+
+## 开始前
+
+本指南的 RC 示例是 [LASDeploy 工具 0.1.0-rc.1](https://github.com/LazyAlienServer/LASDeploy/releases/tag/lasdeploy-v0.1.0-rc.1) 和[推荐组合 `las-set-6437a303526733bb-86e89876dfd5`](https://github.com/LazyAlienServer/LASDeploy/releases/tag/las-set-6437a303526733bb-86e89876dfd5)：LAS SSO、LASLOG 均为 `0.1.0-rc.3`，LASVCPlugin 为 `1.1.0-rc.2`。这是预发行验收，不是生产批准；使用其他版本时按对应组合和包内文档核对依赖。
+
+身份服务和网站各运行一个实例，可以同机或分机。两者各需一个 HTTPS 域名、对应证书和 Nginx。浏览器要能访问两个域名，网站要能访问身份服务。游戏代理只连接 **LASLOG 的 HTTPS 地址**。不用让各台机器处于同一局域网，也不要把数据库暴露到公网。
+
+| 部署位置 | 需要准备 |
+| --- | --- |
+| 身份服务主机 | Linux、Docker Compose v2、Java 21 `keytool`、已核验的 SSO 和 PostgreSQL 18 镜像 |
+| 网站主机 | Linux、Docker Compose v2、Java 21、PostgreSQL 和 `psql` 18.4 |
+| 游戏代理主机（可选） | Windows 或 Linux、Java 25、官方 Velocity 4.1.0 build 22 |
+
+在每台目标机上[下载并运行 LASDeploy](../README.md#快速开始)。**0.1.0-rc.1 直接在主菜单选文件来源**；如果看到分组菜单，先进入「安装与配置」。两种菜单都先选来源，再选本机组件。
+
+- **联网：**选「下载并配置组件」。分机安装时可选择「指定历史组合标签」，各机填写同一个 `las-set-…` 标签，避免在安装期间选到不同版本。
+- **离线：**在准备机下载目标系统的便携包和 `las-set-…` 发布下完整的 `*-offline.zip`，用同一发布的清单核验文件。准备好本机角色需要的外部运行依赖，再把工具和未解压的组合 ZIP 带到目标机。进入便携工具目录，用下面的命令启动，选择「导入离线发行包」，提供从独立可信渠道取得的整包 SHA-256。
+- **已下载：**选「使用已有制品配置」，用原账号指定核验过的制品保存目录，不用重新下载。
+
+Linux：
+
+```bash
+./lasdeploy menu --offline
+```
+
+Windows：
+
+```powershell
+.\lasdeploy.exe menu --offline
+```
+
+离线向导不检查更新、不联网下载；组合 ZIP 含已验收组件制品和需用 Python 3.11+ 运行的源码工具，不含便携 Python、SSO 和 PostgreSQL 镜像、Velocity、LimboAPI 或监控程序。先按组合清单核对代理 JAR 的摘要；准备 SSO 镜像按该发行包的手册构建、扫描和核验。离线配置不等于服务可断网运行：仍须能访问本部署所需的 HTTPS 入口、回调和私有监控地址。
+
+每次导入只选本机角色，避免跨机拷贝私密文件。配置前按提示核对[本机路径](configuration.md)：制品保存目录和新安装目录分开。便携版生成的身份服务或网站目录若含 `runtime/`，它是生成命令的运行依赖；不能删，也不要移走该安装目录。源码版生成的命令依赖安装时使用的主机 Python。
+
+## 身份服务
+
+1. 选择 **LAS SSO**，填写两个域名、镜像 ID 和经批准的应用登记信息。
+2. 按终端提示和[身份服务安装手册](https://github.com/LazyAlienServer/LASSO/blob/v0.1.0-rc.3/docs/zh-CN/deployment.md)启动数据库、迁移、授权、创建首位管理员，再启动服务并配置 HTTPS。用浏览器确认可以登录。
+3. 身份服务管理员按计划登记网站登录、资格查询和会话撤销同步，核对[实际登记结果](operations.md#导出网站接入文件)。向导不会代为授权。
+4. 选择「应用登记与接入文件」（分组菜单为「应用接入」），再选「用已安装的助手导出 LASLOG 私有交接」。只将 `registration/laslog-sso.json` 通过安全渠道交给网站管理员，不能用登记计划或普通 OIDC 配置代替。
+
+## 网站
+
+**先选安装方式。** LASLOG RC3 的托管配置没有开启头像回填任务，社区目录、他人资料和部分头像读取会受限。需要这些功能时，先看 LASLOG 发行包的 `guide/runbook.md`，选择手动 JAR 部署并验收读取。不要手改向导生成的托管文件。下面是托管方式。
+
+1. 按[数据库与恢复指南](https://github.com/LazyAlienServer/LASLOG/blob/v0.1.0-rc.3/docs/zh-CN/operations/recovery.md)准备业务库、独立的删除台账库和各自的账号。台账用于恢复后防止已删除的数据重新出现。
+2. 选择 **LASLOG**，提供接入文件和[网站所需的本机路径](configuration.md#网站)。需要游戏接入时启用 Minecraft 网关。
+3. 进入向导生成的安装目录。**仅在全新安装、两库为空且已配置台账所有者时**执行 `./install-ledger --confirm clean-install`。台账已存在就跳过，不要重建。
+4. 确认台账就绪，生成配置、导入镜像并发布静态文件。任一步失败就停下。
+
+```bash
+./prepare-site && ./load-image && ./publish-static
+```
+
+首次启动前，将密钥、作品卷和台账标识加密备份到其他机器。完成备份后再启动：
+
+```bash
+./start && ./health
+```
+
+审阅生成的 `nginx.conf`，只公开静态目录。接入本机 Nginx，`nginx -t` 通过后再重载。先限制外部访问，验证网站能跳转登录、返回、退出并同步撤销。按 `release/guide/runbook.md` 在授权主机和浏览器上共同确认首位网站管理员。SSO 管理员不会自动获得网站权限。
+
+## 游戏代理（可选）
+
+1. 选择 **LASVCPlugin**，填写网站域名，选择 LimboAPI 或已注册的专用等候服。按[插件安装指南](https://github.com/LazyAlienServer/LASVCPlugin/blob/v1.1.0-rc.2/docs/zh-CN/operations/configuration.md)核对依赖。新代理使用生成的 `plugins/`，已有代理不要覆盖原目录和 journal。
+2. 在 LASLOG 管理后台登记网关。凭据只通过 `LASLOG_GATEWAY_CREDENTIAL` 注入代理运行环境，不写入配置文件。
+3. 按[代理命令](operations.md#游戏代理)运行预检，再启动 Velocity。回到网站绑定发现的业务服务器，再用获准的玩家账号验证准入和实际到服；预检成功不代替这一步。
+
+需要监控时，按[监控指南](operations.md#监控)配置身份服务和网站，不采集游戏代理。

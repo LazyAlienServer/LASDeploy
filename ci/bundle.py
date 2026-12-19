@@ -8,13 +8,22 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 from releases import LOCK, REPOS, ROOT, digest, require, serialize, verified
 
 # Do not traverse the checkout: a runner's site, secrets, CI helpers and untracked files must never ship.
-TOOLS = ('README.md', 'lasdeploy', 'config/site.example.toml', 'scripts/catalog.py', 'scripts/common.py',
+TOOLS = ('README.md', 'docs/installation.md', 'docs/configuration.md', 'docs/operations.md', 'docs/releasing.md',
+         'lasdeploy', 'config/site.example.toml', 'scripts/catalog.py', 'scripts/common.py',
          'scripts/identity.py', 'scripts/monitoring.py', 'scripts/operations.py', 'scripts/plugin.py',
          'scripts/settings.py', 'scripts/website.py', 'scripts/descriptor.py', 'scripts/library.py',
          'scripts/distribution.py', 'scripts/wizard.py', 'scripts/role_forms.py',
          'scripts/access.py', 'scripts/updates.py', 'scripts/migration.py',
          'ci/helpers/sso_rc3_prepare.py', 'ci/helpers/laslog_registration.py')
 CORE = ('https', 'gatewayDiscovery', 'chromium', 'oidc', 'independentSessions', 'revocationAck', 'logout')
+DOC_INPUTS = {'README.md', 'docs/installation.md', 'docs/configuration.md', 'docs/operations.md', 'docs/releasing.md',
+              'config/site.example.toml', 'versions/candidate.toml'}
+
+
+def check_doc_delivery(names, prefix=''):
+    guides = DOC_INPUTS | {name for name in TOOLS if name.endswith('.md')}
+    missing = {prefix + name for name in guides}.difference(names)
+    require(not missing, 'Missing distributed documentation inputs: ' + ', '.join(sorted(missing)))
 
 
 def package(assets, report, output):
@@ -51,7 +60,9 @@ def package(assets, report, output):
         for path in files.values():
             bundle.write(path, 'artifacts/' + path.name, compress_type=ZIP_STORED)
     with ZipFile(archive) as bundle:
-        require(bundle.testzip() is None and len(bundle.namelist()) == len(TOOLS) + 2 + len(files), 'Incomplete offline ZIP')
+        names = bundle.namelist()
+        require(bundle.testzip() is None and len(names) == len(TOOLS) + 2 + len(files), 'Incomplete offline ZIP')
+        check_doc_delivery(names, prefix='LASDeploy/')
     sums = ''.join(f'{digest(p)}  {p.name}\n' for p in sorted(output.iterdir()))
     (output / 'SHA256SUMS').write_text(sums, encoding='ascii', newline='\n')
     print(archive.name, lock['channel'])
