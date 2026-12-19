@@ -1,0 +1,47 @@
+# 维护者指南：发布工具与更新推荐组合
+
+## 本地开发
+
+只需本仓库和 Python 3.11+（标准库，无 pip 依赖）。在仓库根目录看入口、查文档：
+
+```bash
+python3 -B lasdeploy --help
+python3 -B ci/verify_portable.py --docs-only
+```
+
+Windows 可用 `python` 代替 `python3`。实际运行向导、导入制品或生成文件时，将工作目录、制品和本机记录放到 Git 外；显式指定外部的 `LASDEPLOY_HOME`，通过绝对路径调用本仓库的 `lasdeploy`。用 `menu --offline` 不检查更新。不要把真实站点配置、凭据、读回文件、镜像或打包输出留在仓库里。
+
+| 路径 | 职责 |
+| --- | --- |
+| `lasdeploy`、`scripts/wizard.py` | 命令行入口、交互流程和角色分派；不启动生产服务 |
+| `config/site.example.toml`、`scripts/settings.py` | 可选的公开站点输入及验证，不是运行配置或秘密存储 |
+| `scripts/descriptor.py`、`scripts/role_forms.py`、`scripts/website.py` | 解析配置描述、提示并校验字段；SSO、代理和监控的向导字段由工具维护；网站发行包的 `deploy/configure.toml` 描述字段与版本，`deploy/website.py` 负责预检、生成、迁移和诊断。维护 LASDeploy 不需要其他仓库源码，不在工具中复制网站的字段契约或数据库逻辑 |
+| `versions/candidate.toml`、`scripts/catalog.py`、`scripts/distribution.py` | 固定组合输入，核对发行及制品；候选输入不等于推荐或生产批准 |
+| `ci/`、`.github/workflows/` | 验收、构建交付包和发布；业务软件以对应的已发行制品为验收输入 |
+
+文档验收离线校验相对链接和章节，使用 LASDeploy 的参数解析器检查示例，并在临时目录实际执行配置指南的 `init`、`validate --site-only`，不需要组件制品、Java 或 Docker。Windows、Linux 的已解压便携包也跑同项检查；已有包时可加 `--launcher "带空格的路径/lasdeploy"`（Windows 为 `lasdeploy.exe`）。加 `--archive 新组装的离线ZIP` 可同时核对 ZIP 的指南和模板清单，不解压或运行其中的文件。两者与 `--docs-only` 合用均不触发下载和升级验收。此项检查针对当前打包清单，旧版 ZIP 可能只带合并版 README，仍按原版手册和校验清单使用。
+
+### 文档维护约定
+
+人工或 AI 改文档时，以当前工具的菜单、帮助和对应发行包为准：写明在哪台机器、点什么或执行什么、看到什么算成功，以及拒绝或失败后如何停下。不改变已有入口和章节锚点，不把候选或预发行写成生产放行。保留旧版证据与原版入口，新的版本只在相关指南注明，其他地方链接过去。命令示例用单独的 Bash 或 PowerShell 代码块；用 `ld` 时先定义它。包内链接必须指向随包路径，跨仓资料指向对应版本，文档检查不请求外链。新增发货指南需同步 `ci/bundle.py` 的 `TOOLS` 清单，两个便携包共用该清单。
+
+## 只更新 LASDeploy 工具
+
+PR 的必需检查 `verify` 先检查源码文档。只改 README 或指南时，组装并检查 Windows、Linux 两种便携包的解压内容；组装可能需要下载固定 Python，但不跑组件联网下载或 Java 升级验收。其他工具改动跑完整便携验收。组合清单改动跑联合验收；同时改文档或工具就另跑对应的便携检查。手动运行 `Verify LAS combination` 检查组合与源码文档，不构建便携包。PR 不创建 Release。
+
+要本地组装便携包，用 `ci/portable.py --platform linux|windows --output 新目录`（由 Python 执行，每次选一个平台）；可用 `--cache` 复用已核验的固定 CPython 下载，Windows 包另需 Go。离线组合由 `ci/bundle.py` 以 `ci/releases.py fetch` 获取的精确制品和联合验收报告组装，写入 ZIP 后核对指南是否齐全；不通过时不生成发布用校验清单。不要把本地组装视为发布许可。
+
+工具合入 `main` 后，打开 [Build and release LASDeploy tools](https://github.com/LazyAlienServer/LASDeploy/actions/workflows/portable.yml) → **Run workflow**，选择 `main`。
+
+- `version` 留空：只验收，在本次运行的 `verified-tools-…` 中下载两个便携包和 `SHA256SUMS`。
+- 输入尚未使用的新版本号（不带 `v`）：验收成功后发布 `lasdeploy-v<版本号>`。稳定版（如 `0.1.0`）还需要独立审核。
+- 仅发布本次验收的原文件，不变更软件推荐组合。已存在的标签、Release、草稿或运行中已推进的 `main` 都会阻止发布；先核查原因，不覆盖历史制品。
+
+## 更新业务软件
+
+1. **检查发行。** 组件独立发布，不必修改其他仓库。每天 04:17 UTC 自动检查；手动时打开 [Check component Releases](https://github.com/LazyAlienServer/LASDeploy/actions/workflows/discover.yml) → **Run workflow**，分支选 `main`，选择 `all`、`sso`、`laslog` 或 `plugin`。只有从稳定版试用 RC 才需要勾选 `include_rc`。不降级、不重发同名附件；没有更新不会发布。
+2. **创建或查看 PR。** 从运行摘要里的链接核对版本、来源提交、摘要和迁移要求，点击 `Review and open a pull request`。已有提案直接打开原 PR。SDK 以 LASLOG 内嵌版本为准；插件声明的 LASLOG 版本是联调基线。
+3. **合并前验收。** 修改组合清单的 PR 运行 [Verify LAS combination](https://github.com/LazyAlienServer/LASDeploy/actions/workflows/accept.yml)，核验真实制品、空库安装、交接、监控导出、升级保护、HTTPS 网站和 Velocity 端点发现。新组合要求 LASLOG 提供新版配置入口。仅维护者发起的 `automation/releases-…` 候选 PR 在授权后运行隔离 SSO，验证 Chromium 登录、双会话、设备撤销、同步回执和退出。手动完整验收选对应的未合并候选分支；选 `main` 不做真实身份联调。不使用现网凭据，不验证真实玩家转服和生产恢复。
+4. **合并后发布。** 14 天内合并该候选。[Publish verified combination](https://github.com/LazyAlienServer/LASDeploy/actions/workflows/publish.yml) 只发布与合并内容相同的已验收包，不重复安装。发布失败可在对应 `main` 提交重跑；过期或内容变化须重新验收。同名草稿需人工核查，工作流不会覆盖。含 RC 只发布预发行包；发布不等于部署。
+
+仓库设置：保护 `main` 与发布标签。仅在身份负责人授权后设置本仓库变量 `ALLOW_ISOLATED_SSO=true`；撤回授权时关闭。正式版配置 `production-release` 必需审核人、禁止自审和管理员绕过。不需要允许机器人创建 PR 或提供跨仓写入令牌。
