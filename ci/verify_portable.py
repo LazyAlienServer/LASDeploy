@@ -306,6 +306,9 @@ def verify(launcher, archive, work):
 
 
 if __name__ == '__main__':
+    # Parsing a documented --help prints localized text to the runner's redirected output.
+    sys.stdout.reconfigure(encoding='utf-8')
+    sys.stderr.reconfigure(encoding='utf-8')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--launcher', type=Path, help='unpacked launcher under a path containing spaces')
     parser.add_argument('--archive', type=Path, help='offline ZIP: check guide inventory with --docs-only; otherwise use the published P5 ZIP')
@@ -322,7 +325,7 @@ if __name__ == '__main__':
         else:
             root = Path(__file__).resolve().parents[1]
             entry = root / 'lasdeploy'
-            command = (sys.executable, '-B', '-X', 'utf8', entry)
+            command = (sys.executable, '-E', '-s', '-B', '-X', 'utf8', entry)
         with TemporaryDirectory(prefix='lasdeploy-ci-', dir='/tmp' if sys.platform == 'linux' else None) as tmp:
             work = Path(tmp).resolve()
             check(not any((p / '.git').exists() for p in (work, *work.parents)), 'Temporary directory must be outside Git')
