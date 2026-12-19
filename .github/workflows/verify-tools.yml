@@ -5,6 +5,9 @@ on:
       version:
         type: string
         default: ''
+      docs_only:
+        type: boolean
+        default: false
     outputs:
       artifact:
         value: ${{ jobs.assemble.outputs.artifact }}
@@ -36,7 +39,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      - if: ${{ !inputs.docs_only }}
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '25'
@@ -45,7 +49,9 @@ jobs:
           set -euo pipefail
           python -B ci/portable.py --platform "$PLATFORM" --output delivery
           (cd delivery && sha256sum -c --strict SHA256SUMS)
-      - name: Verify the unpacked tool, public download, cold configuration and upgrade protection
+      - name: Verify the unpacked guides and run full portable acceptance when selected
+        env:
+          DOCS_ONLY: ${{ inputs.docs_only }}
         run: |
           set -euo pipefail
           mkdir extracted
@@ -56,6 +62,10 @@ jobs:
           else
             tar -xzf delivery/LASDeploy-linux-x86_64.tar.gz -C extracted
             launcher=lasdeploy
+          fi
+          if [[ "$DOCS_ONLY" == true ]]; then
+            args+=(--docs-only)
+          elif [[ "$PLATFORM" == linux ]]; then
             archive=LASDeploy-set-533a4af407b4722b-offline.zip
             curl -fsSL --proto '=https' --proto-redir '=https' --max-time 180 \
               "https://github.com/LazyAlienServer/LASDeploy/releases/download/las-set-533a4af407b4722b-652a6684d716/$archive" \
@@ -64,7 +74,8 @@ jobs:
           fi
           mv extracted/LASDeploy 'portable tool'
           python -B ci/verify_portable.py --launcher "portable tool/$launcher" "${args[@]}"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - if: ${{ !inputs.docs_only }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lasdeploy-${{ matrix.platform }}-x86_64
           path: delivery/
@@ -74,6 +85,7 @@ jobs:
 
   assemble:
     needs: portable
+    if: ${{ !inputs.docs_only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
