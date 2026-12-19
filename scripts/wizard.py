@@ -29,7 +29,7 @@ class Cancelled(Exception):
     pass
 
 
-def choose(title, entries, back='返回'):
+def choose(title, entries, back='返回主菜单'):
     print('\n' + title)
     for index, label in enumerate(entries, 1):
         print(f'  {index}. {label}')
@@ -178,14 +178,18 @@ def configure(args, deploy, *, previous=None):
     deploy(args, site)
 
 
-def source(args, action, deploy):
+def source(args, offline, deploy):
+    sources = {'download': '下载并配置组件', 'import': '导入离线发行包', 'local': '使用已有制品配置'}
+    if offline:
+        del sources['download']
+    action = tuple(sources)[choose('安装与配置', sources.values()) - 1]
     args.role = list(NAMES)[choose('选择本机组件', NAMES.values()) - 1]
-    if action == 6:
+    if action == 'local':
         args.assets = location('已有制品目录', args.assets)
         configure(args, deploy)
         return
     lock = None
-    if action == 5:
+    if action == 'import':
         args.command = 'import'
         args.archive = location('完整离线 ZIP', file=True)
         args.sha256 = input('从独立可信渠道核对的 ZIP SHA-256：').strip()
@@ -216,7 +220,7 @@ def existing(args, deploy):
     labels = [f'{NAMES[name]}  /  {root}' for root, name, _ in records]
     root, args.role, _ = records[choose('选择要复用的组件', labels) - 1]
     args.lock, receipt = library.installation(root, args.role)
-    require('confirmed_config' not in receipt, '已接管版本记录的代理请用“准备版本更新或复用已有代理”调整设置。')
+    require('confirmed_config' not in receipt, '此代理已确认切换，请从“检查与更新 → 准备版本更新或复用已有代理”调整设置。')
     profile = root / PROFILE
     require(profile.is_file() and not profile.is_symlink(), '旧记录没有保存的参数，请使用原发行工具。')
     if os.name == 'posix':
@@ -291,6 +295,22 @@ def export_monitoring(args):
     updates.export_monitoring(args, site)
 
 
+def _updates(args, offline):
+    actions = {'check': '检查更新', 'prepare': '准备版本更新或复用已有代理', 'confirm': '确认已切换的网站或代理插件'}
+    if offline:
+        del actions['check']
+    action = tuple(actions)[choose('检查与更新', actions.values()) - 1]
+    if action == 'check':
+        print('正在检查更新，不会切换版本…')
+        library.show(check=True)
+    elif action == 'prepare':
+        update(args, offline)
+    else:
+        args.role = ('laslog', 'plugin')[choose('已手动切换的组件', [NAMES['laslog'], NAMES['plugin']]) - 1]
+        args.output = location('升级输出目录（包含 prepared.json）')
+        updates.confirm_update(args, confirm=yes)
+
+
 def run(options, deploy):
     require(sys.stdin.isatty() and sys.stdout.isatty(), '向导需要交互终端。自动化请使用具体子命令。')
     offline = getattr(options, 'offline', False)
@@ -298,37 +318,34 @@ def run(options, deploy):
     try:
         library.show(check=not offline, startup=True)
     except (KeyboardInterrupt, OSError, ValueError, KeyError, TypeError):
-        print('未能完成检查。可继续本机操作，或稍后选择“检查更新”。')
+        print('未能完成检查。可继续本机操作，请核对安装账号和本机记录。')
+    if offline:
+        print('离线模式下不提供联网下载和更新检查。')
+    print('配置完成后请按提示手动启动服务。Ctrl+C 可取消当前操作。')
+    actions = ['安装与配置', '管理已有组件', '检查与更新', '应用接入', '更多工具 · 导出监控配置']
     while True:
-        actions = ['下载并配置组件', '修改或复用已有配置', '检查更新', '查看本机组件',
-                   '导入离线发行包', '使用已有制品配置', '准备版本更新或复用已有代理',
-                   '应用登记与接入文件', '为已有监控系统导出配置', '确认已切换的网站或代理插件']
         try:
             action = choose('主菜单', actions, back='退出')
         except (Cancelled, KeyboardInterrupt):
             return
         args = Namespace(site=options.site, assets=options.assets, saved={})
         try:
-            require(not offline or action not in (1, 3), '当前为离线模式，请重新启动普通向导以联网。')
-            if action in (1, 5, 6):
-                source(args, action, deploy)
+            if action == 1:
+                source(args, offline, deploy)
             elif action == 2:
-                existing(args, deploy)
-            elif action == 7:
-                update(args, offline)
-            elif action == 8:
+                if choose('管理已有组件', ['查看本机组件', '修改或复用已有配置']) == 1:
+                    library.show()
+                else:
+                    existing(args, deploy)
+            elif action == 3:
+                _updates(args, offline)
+            elif action == 4:
                 access.menu()
-            elif action == 9:
-                export_monitoring(args)
-            elif action == 10:
-                args.role = ('laslog', 'plugin')[choose('已手动切换的组件', [NAMES['laslog'], NAMES['plugin']]) - 1]
-                args.output = location('升级输出目录（包含 prepared.json）')
-                updates.confirm_update(args, confirm=yes)
             else:
-                if action == 3:
-                    print('正在检查更新，不会切换版本…')
-                library.show(check=action == 3)
-        except (Cancelled, KeyboardInterrupt):
+                export_monitoring(args)
+        except Cancelled:
+            continue
+        except KeyboardInterrupt:
             print('\n已取消当前操作。已核验的下载保留在本机。')
         except (OSError, KeyError, UnicodeError, tomllib.TOMLDecodeError, json.JSONDecodeError,
                 BadZipFile, subprocess.SubprocessError):

@@ -21,10 +21,10 @@ jobs:
     timeout-minutes: 3
     outputs:
       tools: ${{ steps.select.outputs.tools }}
+      docs_only: ${{ steps.select.outputs.docs_only }}
       combination: ${{ steps.select.outputs.combination }}
     steps:
-      - if: github.event_name == 'pull_request'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
           persist-credentials: false
@@ -32,24 +32,34 @@ jobs:
         run: |
           set -euo pipefail
           tools=false
+          docs_only=false
           combination=true
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             # Compare the PR merge tree with its base, including both sides of renames.
             git diff --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/changes"
             grep -Fxq versions/candidate.toml "$RUNNER_TEMP/changes" || combination=false
             if grep -Fxvq versions/candidate.toml "$RUNNER_TEMP/changes"; then tools=true; fi
+            # A guide-only change must still verify both extracted deliveries, but needs no Java or old release downloads.
+            if [[ "$tools" == true ]] && ! grep -Evq '^(README\.md|docs/.+\.md|versions/candidate\.toml)$' "$RUNNER_TEMP/changes"; then
+              docs_only=true
+            fi
           fi
           echo "tools=$tools" >> "$GITHUB_OUTPUT"
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
           echo "combination=$combination" >> "$GITHUB_OUTPUT"
+      - name: Check shipped guide links, CLI examples and public site configuration offline
+        run: python3 -B ci/verify_portable.py --docs-only
 
   tools:
     needs: scope
-    if: needs.scope.outputs.tools == 'true'
+    if: needs.scope.result == 'success' && needs.scope.outputs.tools == 'true'
     uses: ./.github/workflows/verify-tools.yml
+    with:
+      docs_only: ${{ needs.scope.outputs.docs_only == 'true' }}
 
   combination:
     needs: scope
-    if: needs.scope.outputs.combination == 'true'
+    if: needs.scope.result == 'success' && needs.scope.outputs.combination == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
