@@ -206,12 +206,19 @@ def stage(args, old, receipt, files, candidate):
     write_file(candidate / 'overrides.toml', library.profile_text(choices))
 
 
+def website_guidance(candidate, old_version, version):
+    print('切换前停写并阻断重连，核验业务库和私有卷的配对备份；单独保全密钥、外部秘密和最新独立台账，核对台账头和业务重放检查点。')
+    if old_version == version:
+        print('同版本只准备配置，不执行数据库升级。按目标手册复核在用配置和数据后再切换。')
+    else:
+        print('按目标手册核实支持的起点和切换顺序；该版要求离线升级时，先完成规定步骤再启动，不用 start 代替迁移。迁移后不能只回退 JAR。')
+    print('不要执行新装初始化或 repair。切换同批前后端，开放入口前核对健康、迁移历史、存储标识、登录和撤销。')
+    print(f'用 doctor laslog --root {candidate} 核验实际候选，再确认切换。')
+    print(f'目标发行指南：{website.release_guide(version, candidate / "release")}')
+
+
 def guidance(role):
-    if role == 'laslog':
-        print('停写后核验业务库、作品卷、密钥和独立台账的配对备份，检查回放进度。不要执行初始化或 repair。')
-        print('按新版指南先 load-image、publish-static；确认旧实例已停后用 start 执行升级预检及应用迁移。')
-        print('检查 health、迁移历史、存储标识和登录撤销，再切换 Nginx。迁移后不能只回退 JAR。')
-    elif role == 'sso':
+    if role == 'sso':
         print('先隔离停写、核验数据库还原和密钥备份。按新版手册执行 maintenance database-migrate，核对历史和登录再放行。')
         print('不得重新 bootstrap 或回退单个镜像；需要恢复时遵循发行包 recovery.md。')
     elif role == 'plugin':
@@ -337,8 +344,9 @@ def execute(args, confirm=None):
             candidate = output / 'candidate'
             candidate.mkdir(mode=0o700)
             stage(args, old, receipt, files, candidate)
-            print(f'候选检查通过：{candidate}。确认后备份到 {output / "backup"}。不会切换或启动服务。')
-            guidance(role)
+            print(f'候选检查通过：{candidate}。确认后才保留候选并备份原配置；不会切换或启动服务。')
+            if role != 'laslog':
+                guidance(role)
             if not (confirm('确认备份原配置并保留候选？') if confirm else args.confirm == 'prepare'):
                 raise Discard
             backup(root, before, output / 'backup')
@@ -354,5 +362,7 @@ def execute(args, confirm=None):
         print('未保留候选或备份。原配置未变。')
         return
     print('已准备，未切换。备份仅含配置，不代替数据库、作品卷、外部秘密或日志备份。请私密保管。')
+    if role == 'laslog':
+        website_guidance(candidate, old['laslog']['version'], args.lock['laslog']['version'])
     if role in SWITCHABLE:
         print(f'完成手动切换和检查后，选择“检查与更新 → 确认已切换的网站或代理插件”，升级输出目录：{output}')

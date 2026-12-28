@@ -40,8 +40,8 @@ PR 的必需检查 `verify` 先检查源码文档。只改 README 或指南时�
 ## 更新业务软件
 
 1. **检查发行。** 组件独立发布，不必修改其他仓库。每天 04:17 UTC 自动检查；手动时打开 [Check component Releases](https://github.com/LazyAlienServer/LASDeploy/actions/workflows/discover.yml) → **Run workflow**，分支选 `main`，选择 `all`、`sso`、`laslog` 或 `plugin`。只有从稳定版试用 RC 才需要勾选 `include_rc`。不降级、不重发同名附件；没有更新不会发布。
-2. **创建或查看 PR。** 从运行摘要里的链接核对版本、来源提交、摘要和迁移要求，点击 `Review and open a pull request`。已有提案直接打开原 PR。SDK 以 LASLOG 内嵌版本为准；插件声明的 LASLOG 版本是联调基线。
-3. **合并前验收。** 修改组合清单的 PR 运行 [Verify LAS combination](https://github.com/LazyAlienServer/LASDeploy/actions/workflows/accept.yml)，核验真实制品、空库安装、交接、监控导出、升级保护、HTTPS 网站和 Velocity 端点发现。新组合要求 LASLOG 提供新版配置入口。仅维护者发起的 `automation/releases-…` 候选 PR 在授权后运行隔离 SSO，验证 Chromium 登录、双会话、设备撤销、同步回执和退出。手动完整验收选对应的未合并候选分支；选 `main` 不做真实身份联调。不使用现网凭据，不验证真实玩家转服和生产恢复。
-4. **合并后发布。** 14 天内合并该候选。[Publish verified combination](https://github.com/LazyAlienServer/LASDeploy/actions/workflows/publish.yml) 只发布与合并内容相同的已验收包，不重复安装。发布失败可在对应 `main` 提交重跑；过期或内容变化须重新验收。同名草稿需人工核查，工作流不会覆盖。含 RC 只发布预发行包；发布不等于部署。
+2. **创建或查看 PR。** 从运行摘要核对版本、来源提交、摘要和迁移要求，使用已核验的分支链接开 PR，或继续处理仍对应当前 `main` 和候选锁的开放 PR。已合并的先查发布；同锁 PR 关闭未合并时先核对原因，仍有效且另获授权才手动重开原 PR，不重复创建。候选分支缺失、内容不符或基线已旧时，先核实当前 `main`、原 PR 和分支，再决定是否重新准备；不强推或覆盖原分支。SDK 以 LASLOG 内嵌版本为准；插件声明的 LASLOG 版本是联调基线。
+3. **合并前验收。** 修改组合清单的 PR 运行 [Verify LAS combination](https://github.com/LazyAlienServer/LASDeploy/actions/workflows/accept.yml)，核验真实制品、空库安装、交接、监控导出、同版本配置准备与拒绝路径、HTTPS 网站和 Velocity 端点发现。同版本检查不证明已有数据库的跨版本升级或配对回退；后者须另按目标发行手册演练。新组合要求 LASLOG 提供新版配置入口。仅维护者发起的 `automation/releases-…` 候选 PR 在授权后运行隔离 SSO，验证 Chromium 登录、双会话、设备撤销、同步回执和退出。手动完整验收选对应的未合并候选分支；选 `main` 不做真实身份联调。不使用现网凭据，不验证真实玩家转服和生产恢复。
+4. **合并后发布。** 验收制品保留 14 天，须在同一制品仍可用时完成合并和发布；合并不会延长保留期。验收未通过、制品缺失、过期或验收树不符时，先查最新验收和对应尝试，不取较早的成功结果。合并前须在有效的开放候选 PR 重新验收；合并后发现过期须核查并重新走候选验收，不能在 `main` 重跑来补验。[Publish verified combination](https://github.com/LazyAlienServer/LASDeploy/actions/workflows/publish.yml) 只发布与合并内容相同的已验收包，不重复安装。发布失败后，只有原合并仍是 `main`、验收制品仍有效且标签、发行和草稿均未占用时，才考虑重跑原运行。若草稿可能部分上传或结果不明，先核查草稿、标签和附件，不覆盖或盲目重跑。组件或 SDK 含 RC 时只发布预发行包；发布不等于部署。
 
 仓库设置：保护 `main` 与发布标签。仅在身份负责人授权后设置本仓库变量 `ALLOW_ISOLATED_SSO=true`；撤回授权时关闭。正式版配置 `production-release` 必需审核人、禁止自审和管理员绕过。不需要允许机器人创建 PR 或提供跨仓写入令牌。

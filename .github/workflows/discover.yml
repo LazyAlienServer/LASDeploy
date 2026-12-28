@@ -73,30 +73,89 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          stop() {
+            printf '%s\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+            printf '%s\n' "$1" >&2
+            exit 1
+          }
           printf '%s  proposal.toml\n' "$CHANGE" | sha256sum -c --strict
           repo="repos/$GITHUB_REPOSITORY"
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           branch="automation/releases-${CHANGE:0:16}"
           file=versions/candidate.toml
           title="Update LAS component releases (${CHANGE:0:12})"
-          test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
-          previous=$(gh api -X GET "$repo/pulls" -f state=all -f head="$GITHUB_REPOSITORY_OWNER:$branch" --jq '.[0].html_url // empty')
-          if [[ -n "$previous" ]]; then
-            echo "Existing proposal: $previous" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+          current_main() {
+            local main_tip
+            main_tip=$(gh api "$repo/git/ref/heads/main" --jq .object.sha) &&
+              [[ "$main_tip" == "$GITHUB_SHA" ]] ||
+              stop "Cannot confirm the original main tip. Check main before requesting another discovery."
+          }
+          current_main
+          history=$(gh api --paginate -X GET "$repo/pulls" -f state=all -f base=main \
+            -f head="$GITHUB_REPOSITORY_OWNER:$branch" --jq '
+              if type != "array" then error("expected a PR page") else
+                map({number,state,merged_at,head_ref:.head.ref,head_sha:.head.sha,head_repo:.head.repo.full_name,
+                     base_ref:.base.ref,base_repo:.base.repo.full_name})
+              end' | jq -ces '
+                if length > 0 and all(.[]; type == "array") then add else error("missing PR pages") end') ||
+            stop "Proposal history unavailable; no branch update attempted."
+          jq -e --arg repo "$GITHUB_REPOSITORY" --arg branch "$branch" \
+            'all(.[]; .head_ref == $branch and .head_repo == $repo
+              and .base_ref == "main" and .base_repo == $repo
+              and (.head_sha | type == "string" and test("^[a-f0-9]{40}$"))
+              and (.number | type == "number") and (.state == "open" or .state == "closed"))' <<<"$history" >/dev/null ||
+            stop "Proposal history has an unexpected repository, ref or state; review it before taking action."
+          open=$(jq -ce '[.[] | select(.state == "open")] |
+            if length <= 1 then (.[0] // {}) else error("multiple open proposals") end' <<<"$history") ||
+            stop "Multiple open proposals; review them before taking action."
+          pr=$(jq -r '.number // empty' <<<"$open")
+          if [[ -z "$pr" && "$history" != '[]' ]]; then
+            previous="$url/pull/$(jq -r '.[0].number' <<<"$history")"
+            if jq -e '.[0].merged_at != null' <<<"$history" >/dev/null; then
+              echo "Proposal already merged: $previous. Check its publication; no new proposal was created." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            stop "Proposal closed without merging: $previous. Review why it closed; reopen the existing PR only with authorization and if it is still valid. No new proposal was created."
           fi
-          refs=$(gh api "$repo/git/matching-refs/heads/$branch" --jq 'length')
-          if [[ $refs == 0 ]]; then
+          refs=$(gh api "$repo/git/matching-refs/heads/$branch" --jq '
+            if type == "array" then length else error("expected a ref list") end') ||
+            stop "Candidate branch lookup failed; review the existing ref before taking action."
+          if [[ "$refs" == 0 ]]; then
+            [[ -z "$pr" ]] || stop "Open proposal $url/pull/$pr has no candidate branch; do not recreate it automatically."
+            current_main
             gh api "$repo/git/refs" -f ref="refs/heads/$branch" -f sha="$GITHUB_SHA" --silent
           fi
-          tip=$(gh api "$repo/git/ref/heads/$branch" --jq .object.sha)
-          if [[ $tip == "$GITHUB_SHA" ]]; then
+          tip=$(gh api "$repo/git/ref/heads/$branch" --jq .object.sha) ||
+            stop "Exact candidate branch missing or unreadable; check for a ref conflict."
+          if [[ -n "$pr" ]]; then
+            [[ "$tip" == "$(jq -r .head_sha <<<"$open")" ]] ||
+              stop "Open proposal $url/pull/$pr does not match the current candidate tip."
+          elif [[ "$tip" == "$GITHUB_SHA" ]]; then
             blob=$(gh api "$repo/contents/$file?ref=$GITHUB_SHA" --jq .sha)
+            current_main
+            branch_tip=$(gh api "$repo/git/ref/heads/$branch" --jq .object.sha) &&
+              [[ "$branch_tip" == "$GITHUB_SHA" ]] ||
+              stop "Cannot confirm the candidate branch is unchanged; no lock update attempted."
             gh api -X PUT "$repo/contents/$file" -f branch="$branch" -f message="$title" -f sha="$blob" \
               -f content="$(base64 -w0 proposal.toml)" --silent
+            tip=$(gh api "$repo/git/ref/heads/$branch" --jq .object.sha)
           fi
-          gh api "$repo/compare/$GITHUB_SHA...$branch" | jq -e --arg path "$file" \
-            '.ahead_by == 1 and .behind_by == 0 and [.files[].filename] == [$path]' >/dev/null
-          gh api "$repo/contents/$file?ref=$branch" --jq .content | base64 -d | cmp proposal.toml -
+          comparison=$(gh api "$repo/compare/$GITHUB_SHA...$tip") ||
+            stop "Cannot compare the candidate to main; review the existing branch."
+          jq -e '.behind_by == 0' <<<"$comparison" >/dev/null ||
+            stop "Candidate is based on an older main. Review the stale proposal; do not overwrite its branch."
+          jq -e --arg path "$file" '.ahead_by == 1 and [.files[].filename] == [$path]' <<<"$comparison" >/dev/null ||
+            stop "Candidate must contain one commit changing only the lock; review the existing branch."
+          gh api "$repo/contents/$file?ref=$tip" --jq .content | base64 -d | cmp proposal.toml - ||
+            stop "Candidate lock bytes differ from this proposal; no replacement attempted."
+          current_main
+          branch_tip=$(gh api "$repo/git/ref/heads/$branch" --jq .object.sha) &&
+            [[ "$branch_tip" == "$tip" ]] ||
+            stop "Cannot confirm the candidate branch after verification; review it before opening or using a pull request."
+          if [[ -n "$pr" ]]; then
+            echo "Existing proposal: $url/pull/$pr" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           {
             echo "### $title"
             echo "[Review and open a pull request]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$branch?expand=1)"

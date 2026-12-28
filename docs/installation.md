@@ -2,7 +2,7 @@
 
 首次建站按 **LAS SSO → LASLOG** 的顺序安装。已有身份服务？请管理员提供 `laslog-sso.json`，直接从[网站](#网站)开始。只建网站不用安装游戏插件。
 
-**已有实例请走[更新流程](operations.md#升级及数据保护)，不要重新初始化。** LASLOG RC1、RC2 没有新版配置入口：RC1 用[原安装指南](https://github.com/LazyAlienServer/LASLOG/blob/v0.1.0-rc.1/docs/releases/0.1.0-rc.1.md)，RC2 用[原离线包及包内指南](https://github.com/LazyAlienServer/LASDeploy/releases/tag/las-set-533a4af407b4722b-652a6684d716)。导入旧包成功不代表新版向导能配置它；拒绝时保留原安装和发行材料，不补写配置描述或安装记录。
+**已有实例请走[更新流程](operations.md#升级及数据保护)，不要重新初始化。** 历史 LASLOG `0.1.0-rc.1` 和 `0.1.0-rc.2` 没有新版配置入口：`0.1.0-rc.1` 用[原安装指南](https://github.com/LazyAlienServer/LASLOG/blob/v0.1.0-rc.1/docs/releases/0.1.0-rc.1.md)，`0.1.0-rc.2` 用[原离线包及包内指南](https://github.com/LazyAlienServer/LASDeploy/releases/tag/las-set-533a4af407b4722b-652a6684d716)。导入旧包成功不代表新版向导能配置它；拒绝时保留原安装和发行材料，不补写配置描述或安装记录。
 
 ## 开始前
 
@@ -47,7 +47,7 @@ Windows：
 
 ## 网站
 
-**先选安装方式。** LASLOG RC3 的托管配置没有开启头像回填任务，社区目录、他人资料和部分头像读取会受限。需要这些功能时，先看 LASLOG 发行包的 `guide/runbook.md`，选择手动 JAR 部署并验收读取。不要手改向导生成的托管文件。下面是托管方式。
+**先选安装方式。** 本例 LASLOG `0.1.0-rc.3` 的托管配置没有开启头像回填任务，社区目录、他人资料和部分头像读取会受限。需要这些功能时，先看 LASLOG 发行包的 `guide/runbook.md`，选择手动 JAR 部署并验收读取。不要手改向导生成的托管文件。下面是全新站点的托管方式。
 
 1. 按[数据库与恢复指南](https://github.com/LazyAlienServer/LASLOG/blob/v0.1.0-rc.3/docs/zh-CN/operations/recovery.md)准备业务库、独立的删除台账库和各自的账号。台账用于恢复后防止已删除的数据重新出现。
 2. 选择 **LASLOG**，提供接入文件和[网站所需的本机路径](configuration.md#网站)。需要游戏接入时启用 Minecraft 网关。

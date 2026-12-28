@@ -98,7 +98,7 @@ ld access laslog --root "$SSO" --epoch "$VERIFIED_EPOCH"
 
 ## 网站
 
-新站在网站主机用发行包自带的配置描述生成本机文件：
+新站在网站主机用发行包自带的配置描述生成本机文件。下列新装命令不用于已有站点；已有站点见[升级及数据保护](#升级及数据保护)：
 
 ```bash
 python3 LASDeploy/lasdeploy --assets ./website-files configure laslog --root "$LOG"
@@ -177,7 +177,7 @@ python3 LASDeploy/lasdeploy --assets "$NEW_FILES" update laslog --root "$LOG" --
 
 选择 RC 时加 `--include-rc`。不降级，不接受同版本制品变化。只有确认后才保留 `candidate/`、原配置的私有 `backup/` 和记录版本及摘要的 `prepared.json`。候选使用绝对路径，不要搬动。操作不会停服、加载镜像、改数据库或将候选标为已安装。备份可能含密钥，应加密保全。切换前重新核实现场未变化，单独备份数据与外部秘密。数据库发生不兼容变化后不能仅回退二进制。
 
-- **网站**：适用于有本机记录、已初始化且作品卷已登记的站点。保留显式选项，其余采用新版默认值。新增必填项由向导询问，脚本用 `--answers` 补充；可指定新的 `web_root`。更名、删除或类型变更由新版组件转换；无法验证时停止。核对配对备份，停写切换，使用候选的 `load-image`、`publish-static`、`start` 和 `health`；不要重新初始化。用 `doctor laslog --root "$UPGRADE/candidate"` 核验后检查公网入口、登录和撤销，再确认切换。
+- **网站**：适用于有本机记录、已初始化且作品卷已登记的站点。保留显式选项，其余采用新版默认值。新增必填项由向导询问，脚本用 `--answers` 补充；可指定新的 `web_root`。更名、删除或类型变更由新版组件转换；无法验证时停止。保留候选后阅读 `candidate/release/README.md`；缺少手册时看目标标签对应的发行指南。同版本只准备配置；跨版本按目标手册核实支持的起点与步骤，该版要求离线升级时须完成后再启动，不能用 `start` 代替迁移。切换前停写并阻断重连，核验业务库与私有卷的配对备份，单独保全密钥、外部秘密和最新独立台账，核对台账头和重放检查点。不要重新初始化或 `repair`；切换同批前后端后，先限制入口检查健康、迁移历史、存储标识、登录及撤销，再用 `doctor laslog --root "$UPGRADE/candidate"` 核验并确认切换。
 - **已有 Velocity**：支持原版受信 JAR 和 format=1 配置；Java 25 离线预检用临时环境，不查真实授权。可显式选 `--domain`、`--waiting-server` 或 `--limbo`。确认后停代理、保全原 JAR 和 journal，只换新 JAR 和配置。不要复制目录覆盖、重置 journal 或从候选启动。用原凭据环境和原日志位置再次 preflight；切换域名前先核对网关归属。
 - **身份服务**：保留原 ZIP 和原安装目录。核验迁移前缀、签名身份和备份摘要，候选继续引用原配置、私钥和秘密；不重新登记或 bootstrap。预检不代替在隔离库做恢复演练。
 - **监控**：仅生成可比较的配置。手工合并自定义规则，保留原秘密，校验并重载后实测告警和恢复。
@@ -202,7 +202,7 @@ ld list
 
 不指定 `--confirm switched` 不更新记录。网站须运行对应镜像并挂载候选的配置和原作品卷，确认后 `candidate/` 就是新安装目录，不能移动。插件核对原位置的 JAR、配置和 journal 路径并执行离线预检，不证明 Velocity 已加载它。下次检查更新或准备升级时，网站使用新目录，插件仍用原代理目录。身份服务预检和监控导出不代表实例已切换，不使用此命令。
 
-以上角色都可加 `--confirm prepare` 保留文件；同版本需显式加 `--same-version`。旧包没有安装记录或配置描述时按原版指南处理，以下 `upgrade --check` 只核对历史制品：
+以上角色都可加 `--confirm prepare` 保留文件；同版本需显式加 `--same-version`。旧包没有安装记录或配置描述时按原版指南处理。以下 `upgrade --check` 只核对历史制品（网站示例的原包为 `0.1.0-rc.1`），不证明该版本是目标发行支持的升级起点；以目标包的手册为准：
 
 ```bash
 ld upgrade laslog --check --previous "$ORIGINAL_RC1_ZIP"
