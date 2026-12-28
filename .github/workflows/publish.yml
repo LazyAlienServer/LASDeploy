@@ -70,13 +70,42 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          stop() { printf '::error::%s\n' "$1"; exit 1; }
           [[ "$SUITE" =~ ^set-[0-9a-f]{16}$ && "$PRERELEASE" =~ ^(true|false)$ ]]
           repo="repos/$GITHUB_REPOSITORY"
           tag="las-$SUITE-${GITHUB_SHA:0:12}"
-          test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
-          prior=$(gh api --paginate "$repo/releases?per_page=100" --jq '.[].tag_name')
-          if grep -Fxq "$tag" <<<"$prior"; then echo 'Release or draft exists; not replacing it.'; exit 1; fi
-          test "$(gh api "$repo/git/matching-refs/tags/$tag" --jq 'length')" = 0
+          current_main() {
+            local main_tip
+            main_tip=$(gh api "$repo/git/ref/heads/main" --jq .object.sha) &&
+              [[ "$main_tip" == "$GITHUB_SHA" ]] ||
+              stop "Cannot confirm this accepted merge is still main. Review the current commit; do not rerun over a stale base."
+          }
+          current_main
+          prior=$(gh api --paginate "$repo/releases?per_page=100" --jq '
+            if type != "array" then error("expected a Release page")
+            elif any(.[]; (.tag_name | type) != "string" or .tag_name == "" or (.draft | type) != "boolean")
+            then error("invalid Release tag or draft state") else map({tag_name,draft}) end' |
+            jq -ner --arg tag "$tag" '
+              reduce inputs as $page (null;
+                if ($page | type) != "array" then error("invalid Release page")
+                else (. // []) + ($page | map(select(.tag_name == $tag))) end
+                | if length > 1 then error("multiple Releases for this tag") else . end)
+              | if . == null then error("missing Release pages")
+                elif length == 0 then "none"
+                elif .[0].draft == true then "draft"
+                elif .[0].draft == false then "published"
+                else error("unconfirmed draft state") end') ||
+            stop "Cannot check Release and draft state for $tag; do not retry blindly."
+          case "$prior" in
+            none) ;;
+            published) stop "Release already published for $tag; verify it instead of replacing it." ;;
+            draft) stop "Draft already exists for $tag; inspect its assets and state before deciding how to recover." ;;
+            *) stop "Ambiguous Release lookup for $tag; no publication attempted." ;;
+          esac
+          refs=$(gh api "$repo/git/matching-refs/tags/$tag" --jq '
+            if type == "array" then length else error("expected a ref list") end') &&
+            [[ "$refs" == 0 ]] ||
+            stop "Cannot confirm the tag is unused: $tag. Inspect the tag and Release; no replacement attempted."
           gh api "$repo/actions/artifacts/$ARTIFACT_ID/zip" > delivery.zip
           printf '%s  delivery.zip\n' "${ARTIFACT_DIGEST#sha256:}" | sha256sum -c --strict
           package="LASDeploy-$SUITE-offline.zip"
@@ -89,14 +118,19 @@ jobs:
             .status == "passed" and .suite == $suite and .inputSha256 == $lock and .productionApproved == false
             and (.configuration | .handoff == true and .monitoring == true and .upgrade == true and .failureProtection == true)
             and (.runtime | .https and .gatewayDiscovery and .chromium and .oidc and .independentSessions and .revocationAck and .logout)' acceptance.json >/dev/null
+          current_main
           id=$(gh api "$repo/releases" -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" -f name="$tag" \
             -f body="Verify SHA256SUMS before installation. Acceptance: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$ACCEPTANCE_RUN. Publication: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. Not production deployment approval." \
-            -F prerelease="$PRERELEASE" -F draft=true --jq .id)
+            -F prerelease="$PRERELEASE" -F draft=true --jq .id) ||
+            stop "Draft creation for $tag was not confirmed. Inspect the tag and Release before taking further action."
+          [[ "$id" =~ ^[0-9]+$ ]] ||
+            stop "Draft ID for $tag was not confirmed. Inspect the tag and Release before taking further action."
+          trap 'status=$?; if (( status )); then printf "::error::Release draft %s for %s may be incomplete or already public. Inspect its state; do not rerun over it.\n" "$id" "$tag"; fi' EXIT
           for file in "${files[@]}"; do
             curl -fsS --proto '=https' -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/octet-stream' \
               --data-binary "@$file" -o /dev/null "https://uploads.github.com/$repo/releases/$id/assets?name=$file"
           done
           actual=$(gh api "$repo/releases/$id/assets" --jq '.[] | select(.state=="uploaded") | "\(.digest|ltrimstr("sha256:"))  \(.name)"' | LC_ALL=C sort)
           test "$actual" = "$(sha256sum "${files[@]}" | LC_ALL=C sort)"
-          test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          current_main
           gh api -X PATCH "$repo/releases/$id" -F draft=false --jq .html_url

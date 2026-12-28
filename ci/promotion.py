@@ -18,20 +18,26 @@ def select(repo, commit, tree, lock_sha):
     prs = [p for p in api(f'commits/{commit}/pulls')
            if p['merged_at'] and p['merge_commit_sha'] == commit and p['base']['ref'] == 'main'
            and p['head']['ref'] == branch and p['head']['repo']['full_name'] == repo]
-    require(len(prs) == 1, 'Expected one merged same-repository release proposal for this commit')
+    require(len(prs) == 1, 'Expected one merged same-repository release proposal for this commit; '
+            'check the accepted merge before requesting publication')
     pr, = prs
     head = pr['head']['sha']
     runs = api(f'actions/workflows/accept.yml/runs?head_sha={head}&per_page=100')['workflow_runs']
     candidates = [run for run in runs if run['head_sha'] == head and run['head_branch'] == branch
                   and run['head_repository']['full_name'] == repo
                   and run['event'] in ('pull_request', 'workflow_dispatch')]
-    require(candidates, 'No candidate acceptance for the merged head')
+    require(candidates, 'No candidate acceptance for the merged head; review the proposal and its verification')
     run = max(candidates, key=lambda r: (r['run_started_at'], r['id']))
-    require(run['conclusion'] == 'success', 'Latest candidate acceptance did not pass')
+    attempt = f"{run['id']} attempt {run['run_attempt']}"
+    require(run['conclusion'] == 'success',
+            f"Latest candidate acceptance {attempt} did not pass (conclusion: {run['conclusion']}). "
+            'Check that run; do not use an earlier result.')
     expected = f"verified-pr-{pr['number']}-{tree}-{run['run_attempt']}"
     artifacts = api(f"actions/runs/{run['id']}/artifacts?per_page=100")['artifacts']
-    matches = [a for a in artifacts if a['name'] == expected and not a['expired']]
-    require(len(matches) == 1, 'Missing or expired artifact, or the tested and merged trees differ')
+    named = [a for a in artifacts if a['name'] == expected]
+    matches = [a for a in named if not a['expired']]
+    require(not named or matches, f'Acceptance artifact for {attempt} has expired; arrange fresh candidate acceptance')
+    require(len(matches) == 1, f'Missing or ambiguous artifact {expected} for {attempt}; check the accepted and merged trees')
     artifact, = matches
     require(re.fullmatch('sha256:[a-f0-9]{64}', artifact['digest']), 'Missing GitHub artifact digest')
     return run['id'], artifact
