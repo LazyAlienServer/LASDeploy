@@ -132,7 +132,8 @@ def prepare_helpers(assets, manifest, folder):
             require(count == 1, 'Unknown SSO helper format')
             target.write_text(text, encoding='utf-8', newline='\n')
         else:
-            shutil.copyfile(source, target)
+            # Hash the repository's LF bytes even when a Windows checkout uses CRLF.
+            target.write_bytes(source.read_bytes().replace(b'\r\n', b'\n'))
         assets[role] = dict(file=name, sha256=digest(target))
 
 
