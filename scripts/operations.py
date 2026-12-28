@@ -6,6 +6,7 @@ import subprocess
 
 from catalog import LOCK, verified
 from common import digest, private_file, require
+from website import release_guide
 
 
 def add_commands(commands):
@@ -31,8 +32,8 @@ def execute(args, site):
         verified(args.assets, role, lock=args.lock)
         print(f"{role} {old['version']} → {args.lock[role]['version']}：仅新旧制品匹配，未验证在用版本或切换。")
         if role == 'laslog':
-            print(f"先隔离停写，核验配对备份、卷 UUID、令牌密钥、独立台账及撤销进度。用新包 deploy/database/laslog_db.py preflight 查正式 V{args.lock['laslog']['schema']}。")
-            print('按 guide/independent-browser-sessions.md 迁移到 laslog.sso，再同步切换前后端。不要执行 install、init 或 repair。')
+            print('这不证明现有站点可从原制品升级。请按已核验目标完整 ZIP 的 README.md 核实受支持的起点和步骤。')
+            print(f"包内缺少手册时查对应发行指南：{release_guide(args.lock['laslog']['version'])}")
         else:
             print('停代理，保留凭据、配置、等候方式和原 journal；仅保留新 stock JAR，先用其 preflight 检查原配置，再验收发现和绑定。')
         return

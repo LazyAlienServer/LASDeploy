@@ -11,7 +11,7 @@ import descriptor
 SPEC = 'deploy/configure.toml'
 ENTRY = 'deploy/website.py'
 LEGACY = ('此 LASLOG 发行包没有配置描述。请使用该版本随附的部署工具和指南；'
-          'RC2 请使用 https://github.com/LazyAlienServer/LASDeploy/releases/tag/las-set-533a4af407b4722b-652a6684d716')
+          '历史 0.1.0-rc.2 请使用 https://github.com/LazyAlienServer/LASDeploy/releases/tag/las-set-533a4af407b4722b-652a6684d716')
 
 
 def add_options(parser):
@@ -34,6 +34,14 @@ def description(path):
         require(ENTRY in archive.namelist() and archive.getinfo(SPEC).file_size <= 65536,
                 '缺少 LASLOG 配置入口或描述过大。')
         return descriptor.parse(archive.read(SPEC), 'laslog')
+
+
+def release_guide(version, release=None):
+    if release is not None:
+        manual = release / 'README.md'
+        if manual.is_file():
+            return str(manual)
+    return f'https://github.com/LazyAlienServer/LASLOG/blob/v{version}/docs/releases/{version}.md'
 
 
 def site_values(site):
@@ -85,7 +93,8 @@ def install(args, site, inputs, root):
     if action == 'prepare':
         if 'ledger_owner' in args.values:
             print(f'仅全新空台账：确认目标隔离后执行 {root}/install-ledger --confirm clean-install。')
-        print(f'台账就绪后执行 {root}/prepare-site，再按发行指南导入镜像、发布静态文件并检查站点。')
+        print(f'仅首次建站：台账就绪后执行 {root}/prepare-site，再按发行指南导入镜像、发布静态文件并检查站点。')
+        print(f'目标发行指南：{release_guide(args.lock["laslog"]["version"], root / "release")}')
     return args.spec['config_version']
 
 
