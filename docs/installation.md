@@ -6,7 +6,7 @@
 
 ## 开始前
 
-本指南的 RC 示例是 [LASDeploy 工具 0.1.0-rc.1](https://github.com/LazyAlienServer/LASDeploy/releases/tag/lasdeploy-v0.1.0-rc.1) 和[推荐组合 `las-set-6437a303526733bb-86e89876dfd5`](https://github.com/LazyAlienServer/LASDeploy/releases/tag/las-set-6437a303526733bb-86e89876dfd5)：LAS SSO、LASLOG 均为 `0.1.0-rc.3`，LASVCPlugin 为 `1.1.0-rc.2`。这是预发行验收，不是生产批准；使用其他版本时按对应组合和包内文档核对依赖。
+本指南以已发布的[推荐组合 `las-set-bcf61adf9c94a81f-a3ba06aa420a`](https://github.com/LazyAlienServer/LASDeploy/releases/tag/las-set-bcf61adf9c94a81f-a3ba06aa420a)为例：LAS SSO `0.1.0-rc.3`、LASLOG `0.2.0-rc.1`、可选 LASVCPlugin `1.1.0-rc.2`。它是预发行，不是生产批准；使用其他版本时按对应组合和包内文档核对依赖。历史 [LASLOG `0.1.0-rc.3` 组合](https://github.com/LazyAlienServer/LASDeploy/releases/tag/las-set-6437a303526733bb-86e89876dfd5)仍按原包手册维护。
 
 身份服务和网站各运行一个实例，可以同机或分机。两者各需一个 HTTPS 域名、对应证书和 Nginx。浏览器要能访问两个域名，网站要能访问身份服务。游戏代理只连接 **LASLOG 的 HTTPS 地址**。不用让各台机器处于同一局域网，也不要把数据库暴露到公网。
 
@@ -16,10 +16,10 @@
 | 网站主机 | Linux、Docker Compose v2、Java 21、PostgreSQL 和 `psql` 18.4 |
 | 游戏代理主机（可选） | Windows 或 Linux、Java 25、官方 Velocity 4.1.0 build 22 |
 
-在每台目标机上[下载并运行 LASDeploy](../README.md#快速开始)。**0.1.0-rc.1 直接在主菜单选文件来源**；如果看到分组菜单，先进入「安装与配置」。两种菜单都先选来源，再选本机组件。
+在每台目标机上[下载并运行 LASDeploy](../README.md#快速开始)。已发布的 **LASDeploy 工具 0.1.0-rc.1** 直接在主菜单选文件来源；分组菜单先进入「安装与配置」。两种菜单都先选来源，再选本机组件。
 
-- **联网：**选「下载并配置组件」。分机安装时可选择「指定历史组合标签」，各机填写同一个 `las-set-…` 标签，避免在安装期间选到不同版本。
-- **离线：**在准备机下载目标系统的便携包和 `las-set-…` 发布下完整的 `*-offline.zip`，用同一发布的清单核验文件。准备好本机角色需要的外部运行依赖，再把工具和未解压的组合 ZIP 带到目标机。进入便携工具目录，用下面的命令启动，选择「导入离线发行包」，提供从独立可信渠道取得的整包 SHA-256。
+- **联网：**选「下载并配置组件」。默认只选稳定组合，试用上面的预发行组合时明确选「包括 RC 预发行组合」或通过「指定历史组合标签」填入完整标签。分机安装时各机用同一个 `las-set-…` 标签，避免在安装期间选到不同版本。
+- **离线：**在准备机从 `lasdeploy-v…` 发布下载目标系统的便携包和该工具发布的 `SHA256SUMS`，从 `las-set-…` 发布下载完整的 `*-offline.zip` 和该组合发布的 `SHA256SUMS`。分别用各自发布的清单核验，另从独立可信渠道核对整包 ZIP 的 SHA-256。准备好本机角色的外部运行依赖，把工具和未解压的组合 ZIP 带到目标机。进入便携工具目录，用下面的命令启动，选择「导入离线发行包」，填入已核对的整包 SHA-256。
 - **已下载：**选「使用已有制品配置」，用原账号指定核验过的制品保存目录，不用重新下载。
 
 Linux：
@@ -47,9 +47,9 @@ Windows：
 
 ## 网站
 
-**先选安装方式。** 本例 LASLOG `0.1.0-rc.3` 的托管配置没有开启头像回填任务，社区目录、他人资料和部分头像读取会受限。需要这些功能时，先看 LASLOG 发行包的 `guide/runbook.md`，选择手动 JAR 部署并验收读取。不要手改向导生成的托管文件。下面是全新站点的托管方式。
+**先选安装方式。** 按目标 LASLOG 发行包的 `README.md` 选择托管容器或手动 JAR，核对运行要求。以下是[LASLOG `0.2.0-rc.1` 全新站点](https://github.com/LazyAlienServer/LASLOG/blob/v0.2.0-rc.1/docs/releases/0.2.0-rc.1.md#首次建站)的托管方式；已有站点走[升级流程](operations.md#升级及数据保护)，不要重建台账或手改向导生成的托管文件。
 
-1. 按[数据库与恢复指南](https://github.com/LazyAlienServer/LASLOG/blob/v0.1.0-rc.3/docs/zh-CN/operations/recovery.md)准备业务库、独立的删除台账库和各自的账号。台账用于恢复后防止已删除的数据重新出现。
+1. 按[数据库与恢复指南](https://github.com/LazyAlienServer/LASLOG/blob/v0.2.0-rc.1/docs/zh-CN/operations/recovery.md)准备业务库、独立的删除台账库和各自的账号。台账用于恢复后防止已删除的数据重新出现。
 2. 选择 **LASLOG**，提供接入文件和[网站所需的本机路径](configuration.md#网站)。需要游戏接入时启用 Minecraft 网关。
 3. 进入向导生成的安装目录。**仅在全新安装、两库为空且已配置台账所有者时**执行 `./install-ledger --confirm clean-install`。台账已存在就跳过，不要重建。
 4. 确认台账就绪，生成配置、导入镜像并发布静态文件。任一步失败就停下。

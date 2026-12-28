@@ -52,6 +52,10 @@ jobs:
           tag="lasdeploy-v$VERSION"
           files=(LASDeploy-linux-x86_64.tar.gz LASDeploy-windows-x86_64.zip)
           sha256sum "${files[@]}" | cmp SHA256SUMS -
+          test -f release-notes.md && test ! -L release-notes.md && test -s release-notes.md || {
+            echo '::error::Missing release notes from the verified delivery.'
+            exit 1
+          }
           files+=(SHA256SUMS)
           prerelease=true
           if [[ $VERSION != *-rc.* ]]; then
@@ -66,10 +70,8 @@ jobs:
           if grep -Fxq "$tag" <<<"$prior"; then echo 'Release or draft exists; not replacing it.'; exit 1; fi
           refs=$(gh api --paginate "$repo/git/matching-refs/tags/$tag" --jq '.[].ref')
           if grep -Fxq "refs/tags/$tag" <<<"$refs"; then echo 'Tag already exists; not replacing it.'; exit 1; fi
-          run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           id=$(gh api "$repo/releases" -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" -f name="LASDeploy $VERSION" \
-            -f body="Portable tools only. Verify SHA256SUMS. Component recommendations are separate las-set-* releases. For LASLOG RC2 use its original offline installer. Verification: $run" \
-            -F prerelease="$prerelease" -F draft=true --jq .id)
+            -F body=@release-notes.md -F prerelease="$prerelease" -F draft=true --jq .id)
           for file in "${files[@]}"; do
             curl -fsS --proto '=https' -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/octet-stream' \
               --data-binary "@$file" -o /dev/null "https://uploads.github.com/$repo/releases/$id/assets?name=$file"

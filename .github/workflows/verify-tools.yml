@@ -102,6 +102,7 @@ jobs:
       - name: Bind both tested files to one checksum list
         env:
           VERSION: ${{ inputs.version }}
+          LASDEPLOY_VERIFICATION_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
           if [[ -n "$VERSION" && "$GITHUB_REF" != refs/heads/main ]]; then
