@@ -15,10 +15,10 @@ LASDeploy 帮你下载经过联合验证的 LAS 软件，按提示生成本机�
 | Linux x86-64 | `LASDeploy-linux-x86_64.tar.gz` | `./lasdeploy` |
 
 1. 用 `Get-FileHash` 或 `sha256sum` 对照清单校验文件，再解压到 Git 仓库外的私有目录。
-2. 运行工具，选择 **安装与配置 → 下载并配置组件**，再选择本机组件。试用预发行版时，在「选择版本」中选「包括 RC 预发行组合」。
-3. 核对版本和保存位置，确认下载，按提示填写配置。生成文件后，按[安装与部署](docs/installation.md)启动并验证服务。
+2. 运行工具，选择 **安装与配置 → 下载并配置组件**，再选择本机组件。「最新稳定组合」不含 RC；试用预发行组合时，明确选「包括 RC 预发行组合」或指定完整的 `las-set-…` 标签。
+3. 核对版本和保存位置，确认下载，按提示填写配置。新站按[安装与部署](docs/installation.md)操作；已有站点按[升级与数据保护](docs/operations.md#升级及数据保护)准备，不重新初始化。
 
-使用已发布的 **0.1.0-rc.1** 时，直接在主菜单选「下载并配置组件」。`lasdeploy-v…` 是工具版本，`las-set-…` 是独立验收的组件组合；预发行组合不是生产放行。旧组合和运行环境见[安装与部署](docs/installation.md#开始前)。
+若仍使用已发布的 [LASDeploy 工具 0.1.0-rc.1](https://github.com/LazyAlienServer/LASDeploy/releases/tag/lasdeploy-v0.1.0-rc.1)，直接在主菜单选「下载并配置组件」。`lasdeploy-v…` 是工具版本，`las-set-…` 是独立验收的组件组合；[含 LASLOG `0.2.0-rc.1` 的推荐组合](https://github.com/LazyAlienServer/LASDeploy/releases/tag/las-set-bcf61adf9c94a81f-a3ba06aa420a)是预发行，不是生产放行。只更换工具时解压到新的目录，使用原账号和登记，不覆盖在用服务的配置或安装目录。
 
 <a id="已有机器检查与更新"></a>
 <a id="常见问题"></a>

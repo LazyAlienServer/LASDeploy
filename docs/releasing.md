@@ -33,9 +33,21 @@ PR 的必需检查 `verify` 先检查源码文档。只改 README 或指南时�
 
 工具合入 `main` 后，打开 [Build and release LASDeploy tools](https://github.com/LazyAlienServer/LASDeploy/actions/workflows/portable.yml) → **Run workflow**，选择 `main`。
 
-- `version` 留空：只验收，在本次运行的 `verified-tools-…` 中下载两个便携包和 `SHA256SUMS`。
+- `version` 留空：只验收，在本次运行的 `verified-tools-…` 中下载两个便携包和 `SHA256SUMS`；不生成发行正文或 Release。
 - 输入尚未使用的新版本号（不带 `v`）：验收成功后发布 `lasdeploy-v<版本号>`。稳定版（如 `0.1.0`）还需要独立审核。
-- 仅发布本次验收的原文件，不变更软件推荐组合。已存在的标签、Release、草稿或运行中已推进的 `main` 都会阻止发布；先核查原因，不覆盖历史制品。
+- 仅发布本次验收的两个便携包及 `SHA256SUMS`，不变更软件推荐组合。已存在的标签、Release、草稿或运行中已推进的 `main` 都会阻止发布。若创建草稿或上传后失败，先核对标签、草稿和附件状态；不要盲目重跑、覆盖或删除历史制品。
+
+### GitHub 工具发行说明
+
+有确切的用户可感知变化时，在 `ci/tool-notes/<版本号>.md` 逐行写简短的中文 Markdown 条目，每行以 `- ` 开头。不写标题、空条目、内部发布修复或未经验证的性能和兼容性结论。仅目标版本读取同名文件；没有专属说明时只发布通用正文。组件升级细节应链接到目标组件手册，不抄入工具发行说明。
+
+在仓库根预览正文，不构建便携包，也不联网：
+
+```bash
+python3 -B ci/tool_delivery.py --version 0.1.0-rc.2 --preview
+```
+
+预览核对版本、RC 提示、同标签下载和文档链接。版本化工作流组装时补上本次验收运行链接；正文随同次验收制品传给发布步骤，不作为公开附件。不要预建同名草稿。发布后核对公开正文、链接、三件附件和预发行标记；如需编辑公开说明，另获授权后用 Preview 检查再保存。
 
 ## 更新业务软件
 
