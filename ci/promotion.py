@@ -5,6 +5,7 @@ import re
 import subprocess
 
 from releases import LOCK, REPOS, ROOT, digest, order, require
+from distribution import is_prerelease
 
 
 def api(path):
@@ -42,7 +43,7 @@ def main():
     versions = [LOCK[key]['version'] for key in REPOS] + [LOCK['sso']['sdk']]
     for version in versions:
         order('v' + version)
-    prerelease = any('-rc.' in version for version in versions)
+    prerelease = is_prerelease(LOCK)
     tree = subprocess.check_output(['git', 'rev-parse', 'HEAD^{tree}'], text=True).strip()
     lock_sha = digest(ROOT / 'versions/candidate.toml')
     run, artifact = select(os.environ['GITHUB_REPOSITORY'], os.environ['GITHUB_SHA'], tree, lock_sha)

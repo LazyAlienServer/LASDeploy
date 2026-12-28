@@ -51,6 +51,11 @@ def order(version_no_v):
         raise ValueError(message) from None
 
 
+def is_prerelease(lock):
+    """Classify a combination whose component and SDK versions have been validated."""
+    return '-rc.' in lock['sso']['sdk'] or any('-rc.' in lock[role]['version'] for role in COMPONENTS)
+
+
 def _url(repo, tag, name):
     return f'https://github.com/{ORG}/{repo}/releases/download/{tag}/{name}'
 
@@ -274,7 +279,7 @@ def recommended(*, include_rc=False, tag=None):
     expected = ''.join(f'{assets[name][1]}  {name}\n' for name in sorted(payloads)).encode('ascii')
     require(_metadata(assets, 'SHA256SUMS') == expected, 'SHA256SUMS 与同一 GitHub 发行的制品摘要不符。')
     lock = _lock(_metadata(assets, 'recommended.toml'))
-    require(lock['suite'] == suite and row['prerelease'] == any('-rc.' in lock[role]['version'] for role in COMPONENTS),
+    require(lock['suite'] == suite and row['prerelease'] == is_prerelease(lock),
             'GitHub 发行标记或预发布状态与推荐锁不符。')
     _acceptance(_metadata(assets, REPORT), lock)
     return lock
