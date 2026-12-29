@@ -35,6 +35,8 @@ LASLOG 有新配置文件时，可在发行内的 `deploy/host-files.toml`（`fo
 
 PR 的必需检查 `verify` 先检查源码文档。只改 README 或指南时，组装并检查 Windows、Linux 两种便携包的解压内容；组装可能需要下载固定 Python，但不跑组件联网下载或 Java 升级验收。其他工具改动跑完整便携验收。组合清单改动跑联合验收；同时改文档或工具就另跑对应的便携检查。手动运行 `Verify LAS combination` 检查组合与源码文档，不构建便携包。PR 不创建 Release。
 
+完整便携 CI 用该作业的只读 Actions 令牌访问固定的 GitHub 发行 API，避免发行查询受匿名额度影响。令牌缺失时停止验收；认证失败时不退回匿名。文档检查、离线流程和公开制品下载不使用该令牌，本机运行不需要配置它。
+
 要本地组装便携包，用 `ci/portable.py --platform linux|windows --output 新目录`（由 Python 执行，每次选一个平台）；可用 `--cache` 复用已核验的固定 CPython 下载，Windows 包另需 Go。离线组合由 `ci/bundle.py` 以 `ci/releases.py fetch` 获取的精确制品和联合验收报告组装，写入 ZIP 后核对指南是否齐全；不通过时不生成发布用校验清单。不要把本地组装视为发布许可。
 
 工具合入 `main` 后，打开 [Build and release LASDeploy tools](https://github.com/LazyAlienServer/LASDeploy/actions/workflows/portable.yml) → **Run workflow**，选择 `main`。
