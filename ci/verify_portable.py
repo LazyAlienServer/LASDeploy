@@ -19,6 +19,7 @@ from urllib.parse import unquote, urlsplit
 from urllib.request import Request, build_opener
 from zipfile import BadZipFile, ZipFile
 
+CI_API_TOKEN = 'LASDEPLOY_CI_API_TOKEN'
 TAG = 'las-set-533a4af407b4722b-652a6684d716'
 ARCHIVE_SHA = '29006233c96393842d33adc0bde2eac0b4764da280b6d02d750708f7e78ce6f9'
 OLD_JAR = 'LASVCPlugin-1.1.0-rc.1-stock-all.jar'
@@ -142,21 +143,26 @@ def contents(root):
     return {p.relative_to(root).as_posix(): None if p.is_dir() else digest(p) for p in root.rglob('*')}
 
 
-def cli(command, cwd, *, offline=False):
+def cli(command, cwd, *, offline=False, api_token=None):
     cwd.mkdir()
     env = {**os.environ, 'LASDEPLOY_HOME': str(cwd / 'home')}
     if offline:
         env = {k: v for k, v in env.items() if not k.lower().endswith('_proxy')}
         env.update(http_proxy='http://127.0.0.1:1', https_proxy='http://127.0.0.1:1', no_proxy='')
 
-    def invoke(label, *args, expect='', fails=False, **overrides):
+    def invoke(label, *args, expect='', fails=False, use_api_token=False, **overrides):
+        child_env = {**env, **overrides}
+        if use_api_token and api_token:
+            child_env[CI_API_TOKEN] = api_token
         try:
-            result = subprocess.run([*command, *args], cwd=cwd, env={**env, **overrides}, timeout=240,
+            result = subprocess.run([*command, *args], cwd=cwd, env=child_env, timeout=240,
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         except (OSError, subprocess.TimeoutExpired):
             fail(f'{label}: could not launch or timed out')
         if 'GitHub 公共 API 限流'.encode() in result.stdout:
-            fail(f'{label}: anonymous GitHub API rate limit reached')
+            fail(f'{label}: GitHub API rate limit reached')
+        if 'GitHub 制品下载限流'.encode() in result.stdout:
+            fail(f'{label}: GitHub release asset download rate limit reached')
         if '无法从 GitHub 读取'.encode() in result.stdout:
             fail(f'{label}: GitHub network or TLS failure')
         check((result.returncode == 1 if fails else result.returncode == 0) and expect.encode() in result.stdout,
@@ -257,7 +263,7 @@ def update(run, assets, work, values):
     run('Confirm switched plugin', *confirm, '--confirm', 'switched')
     run('List confirmed plugin', 'list', expect=f'plugin 1.1.0-rc.2 · {source}')
     update_status = run('Check confirmed plugin for updates', 'check-update', 'plugin',
-                        expect='plugin 1.1.0-rc.2：')
+                        expect='plugin 1.1.0-rc.2：', use_api_token=True)
     check(str(source).encode() in update_status, 'Confirmed instance not included in update check')
     repeated = work / 'prepared-again'
     run('Reject replay of an already confirmed update', *confirm, '--confirm', 'switched', fails=True)
@@ -269,7 +275,7 @@ def update(run, assets, work, values):
           'Confirmation or repeated preparation changed the journal, switched instance, or prepared output')
 
 
-def verify(launcher, archive, work):
+def verify(launcher, archive, work, *, api_token=None):
     smoke = cli((launcher,), work / 'smoke')
     smoke('Self-contained launcher help', '--help', expect='usage:', PATH='')
     smoke('Initialize blank site', 'init', '--sso-domain', 'login.lasdeploy.test', '--laslog-domain', 'community.lasdeploy.test')
@@ -279,13 +285,15 @@ def verify(launcher, archive, work):
     data['minecraft'].update(enabled=True, waiting_server='ci-lobby')
     site.write_text('\n'.join(f'[{section}]\n' + ''.join(f'{k} = {json.dumps(v, ensure_ascii=False)}\n' for k, v in fields.items())
                               for section, fields in data.items()), encoding='utf-8')
-    online = cli((launcher,), work / 'online')
+    online = cli((launcher,), work / 'online', api_token=api_token)
     assets = work / 'online-assets'
-    online('Download official plugin-only combination', '--assets', assets, 'download', 'plugin', '--tag', TAG)
+    online('Download official plugin-only combination', '--assets', assets, 'download', 'plugin', '--tag', TAG,
+           use_api_token=True)
     root = work / 'configured'
     values = configure(online, assets, site, root)
     installed = contents(root)
-    online('Check for updates to the installed plugin', 'check-update', 'plugin', expect='plugin 1.1.0-rc.2：')
+    online('Check for updates to the installed plugin', 'check-update', 'plugin',
+           expect='plugin 1.1.0-rc.2：', use_api_token=True)
     check(contents(root) == installed, 'Checking for updates modified the installed plugin')
     update(online, assets, work, values)
     if archive is not None:
@@ -306,6 +314,8 @@ def verify(launcher, archive, work):
 
 
 if __name__ == '__main__':
+    # Do not leave the credential in the environment seen by runpy or by default child processes.
+    api_token = os.environ.pop(CI_API_TOKEN, None)
     # Parsing a documented --help prints localized text to the runner's redirected output.
     sys.stdout.reconfigure(encoding='utf-8')
     sys.stderr.reconfigure(encoding='utf-8')
@@ -331,7 +341,7 @@ if __name__ == '__main__':
             check(not any((p / '.git').exists() for p in (work, *work.parents)), 'Temporary directory must be outside Git')
             verify_docs(root, entry, command, work)
             if not args.docs_only:
-                verify(launcher, archive, work)
+                verify(launcher, archive, work, api_token=api_token)
             elif archive is not None:
                 from bundle import check_doc_delivery
 

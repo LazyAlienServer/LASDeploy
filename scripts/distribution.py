@@ -2,6 +2,7 @@
 import hashlib
 from http.client import HTTPException
 import json
+import os
 from pathlib import Path
 import re
 import stat
@@ -139,16 +140,23 @@ class _ReleaseRedirect(HTTPRedirectHandler):
 
 
 def _response(url, *, api=False):
-    # urllib's default HTTPS handler verifies the peer and hostname. No tokens are used.
-    headers = {'User-Agent': 'LASDeploy'}
+    # urllib's default HTTPS handler verifies the peer and hostname.
+    request = Request(url, headers={'User-Agent': 'LASDeploy'})
     if api:
-        headers.update({'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28'})
+        require(url.startswith((API + '?', API + '/tags/')), '拒绝不受支持的 GitHub 发行 API 地址。')
+        request.add_header('Accept', 'application/vnd.github+json')
+        request.add_header('X-GitHub-Api-Version', '2022-11-28')
+        # This dedicated CI credential is never used for assets or redirects; generic tokens are not read.
+        if token := os.environ.get('LASDEPLOY_CI_API_TOKEN'):
+            require(re.fullmatch(r'[A-Za-z0-9._~+/-]+=*', token), 'GitHub 发行 API 凭据格式无效。')
+            request.add_unredirected_header('Authorization', 'Bearer ' + token)
     opener = build_opener(_ReleaseRedirect(() if api else DOWNLOAD_HOSTS))
     try:
-        return opener.open(Request(url, headers=headers), timeout=30 if api else 120)
+        return opener.open(request, timeout=30 if api else 120)
     except HTTPError as error:
         if error.code == 429 or (error.code == 403 and error.headers.get('X-RateLimit-Remaining') == '0'):
-            raise ValueError('GitHub 公共 API 限流；请稍后重试或使用已核准的离线包。') from None
+            label = 'GitHub 公共 API 限流' if api else 'GitHub 制品下载限流'
+            raise ValueError(f'{label}；请稍后重试或使用已核准的离线包。') from None
         if error.code == 404:
             raise ValueError('GitHub 上没有指定的公开发行或制品；请核对组合标记。') from None
         raise ValueError(f'GitHub 请求失败（HTTP {error.code}）；请重试或使用已核准的离线包。') from None

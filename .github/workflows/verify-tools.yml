@@ -26,12 +26,17 @@ jobs:
         include:
           - platform: linux
             runner: ubuntu-24.04
+            launcher: lasdeploy
           - platform: windows
             runner: windows-2025
+            launcher: lasdeploy.exe
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     env:
       PLATFORM: ${{ matrix.platform }}
+      LAUNCHER: ${{ matrix.launcher }}
+      DOCS_ONLY: ${{ inputs.docs_only }}
+      P5_ARCHIVE: LASDeploy-set-533a4af407b4722b-offline.zip
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,31 +54,36 @@ jobs:
           set -euo pipefail
           python -B ci/portable.py --platform "$PLATFORM" --output delivery
           (cd delivery && sha256sum -c --strict SHA256SUMS)
-      - name: Verify the unpacked guides and run full portable acceptance when selected
-        env:
-          DOCS_ONLY: ${{ inputs.docs_only }}
+      - name: Unpack portable delivery and fetch the public Linux fixture when selected
         run: |
           set -euo pipefail
           mkdir extracted
-          args=()
           if [[ $PLATFORM == windows ]]; then
             python -B -m zipfile -e delivery/LASDeploy-windows-x86_64.zip extracted
-            launcher=lasdeploy.exe
           else
             tar -xzf delivery/LASDeploy-linux-x86_64.tar.gz -C extracted
-            launcher=lasdeploy
-          fi
-          if [[ "$DOCS_ONLY" == true ]]; then
-            args+=(--docs-only)
-          elif [[ "$PLATFORM" == linux ]]; then
-            archive=LASDeploy-set-533a4af407b4722b-offline.zip
-            curl -fsSL --proto '=https' --proto-redir '=https' --max-time 180 \
-              "https://github.com/LazyAlienServer/LASDeploy/releases/download/las-set-533a4af407b4722b-652a6684d716/$archive" \
-              -o "$RUNNER_TEMP/$archive"
-            args+=(--archive "$RUNNER_TEMP/$archive")
+            if [[ "$DOCS_ONLY" != true ]]; then
+              curl -fsSL --proto '=https' --proto-redir '=https' --max-time 180 \
+                "https://github.com/LazyAlienServer/LASDeploy/releases/download/las-set-533a4af407b4722b-652a6684d716/$P5_ARCHIVE" \
+                -o "$RUNNER_TEMP/$P5_ARCHIVE"
+            fi
           fi
           mv extracted/LASDeploy 'portable tool'
-          python -B ci/verify_portable.py --launcher "portable tool/$launcher" "${args[@]}"
+      - name: Verify the unpacked guides and run full portable acceptance when selected
+        env:
+          LASDEPLOY_CI_API_TOKEN: ${{ !inputs.docs_only && github.token || '' }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$DOCS_ONLY" == true ]]; then
+            args+=(--docs-only)
+          else
+            : "${LASDEPLOY_CI_API_TOKEN:?Missing read-only API token}"
+            if [[ "$PLATFORM" == linux ]]; then
+              args+=(--archive "$RUNNER_TEMP/$P5_ARCHIVE")
+            fi
+          fi
+          python -B ci/verify_portable.py --launcher "portable tool/$LAUNCHER" "${args[@]}"
       - if: ${{ !inputs.docs_only }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
