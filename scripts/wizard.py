@@ -29,13 +29,13 @@ class Cancelled(Exception):
     pass
 
 
-def choose(title, entries, back='返回主菜单'):
+def choose(title, entries, back='返回主菜单', *, default=None):
     print('\n' + title)
     for index, label in enumerate(entries, 1):
         print(f'  {index}. {label}')
     print('  0. ' + back)
     while True:
-        text = input('请选择 > ').strip()
+        text = input('请选择 > ').strip() or default
         if text == '0':
             raise Cancelled
         if text in map(str, range(1, len(entries) + 1)):
@@ -131,7 +131,7 @@ def review(args, supplied, saved):
         saved, advanced = args.overrides, True
 
 
-def prepare(args, site):
+def prepare(args, site, *, supplied=None):
     """Collect answers before any installation directory is created."""
     if getattr(args, 'guided', False):
         if args.role != 'laslog':
@@ -141,7 +141,7 @@ def prepare(args, site):
             inputs = website.site_values(site)
             saved = {f['key']: inputs[f['key']] for f in args.spec['fields'] if f['key'] in inputs
                      and f['type'] not in descriptor.PRIVATE}
-        return review(args, {}, saved)
+        return review(args, supplied if supplied is not None else {}, saved)
     if args.role == 'laslog':
         supplied = website.options(args, site)
         interactive = args.command == 'configure' and not args.answers
@@ -161,7 +161,10 @@ def configure(args, deploy, *, previous=None):
         return
     args.command = 'configure' if args.role in ('plugin', 'laslog') else 'install'
     args.guided = True
+    args.allow_provision = previous is None
     site = None
+    if args.role == 'laslog' and previous is not None:
+        print(website.HOST_REQUIREMENTS)
     if previous is None:
         site_file = args.site
         if not site_file and Path('site.toml').is_file() and yes('用当前目录的 site.toml 预填站点信息？'):
@@ -178,12 +181,43 @@ def configure(args, deploy, *, previous=None):
     deploy(args, site)
 
 
+def database_paths(spec):
+    fields = {field['key']: field for field in spec['fields']}
+    supplied = {key: descriptor.prompt(fields[key])[0] for key in ('storage', 'web_root')}
+    output = location('新建数据库交付目录（私有持久位置）', new=True, role='laslog')
+    return supplied, output
+
+
+def database_mode():
+    choices = ['使用已有数据库配置', '自动创建数据库及账号', '查看要求']
+    while True:
+        action = choose('网站数据库 · 回车使用已有配置', choices, default='1')
+        if action == 1:
+            return False
+        print('仅用于授权的新站：请准备 PostgreSQL 管理连接。交付文件必须使用独立的私有持久目录，'
+              '不能与安装根、公开静态目录、作品卷、制品、工具目录或临时目录重叠。'
+              '同一主库已有向 PUBLIC 开放 CONNECT 的其他数据库时，请改用手工配置，不要改旧库授权。'
+              '建库成果会保留，即使取消后续网站配置也不会自动回滚。')
+        if action == 2 and yes('确认是授权的新站并接受保留建库成果，打开发行包的建库向导？'):
+            return True
+
+
 def source(args, offline, deploy):
     sources = {'download': '下载并配置组件', 'import': '导入离线发行包', 'local': '使用已有制品配置'}
     if offline:
         del sources['download']
     action = tuple(sources)[choose('安装与配置', sources.values()) - 1]
-    args.role = list(NAMES)[choose('选择本机组件', NAMES.values()) - 1]
+    args.role = list(NAMES)[choose('选择本机组件', [
+        name + (' · 仅取件，主机配置须用 Linux' if sys.platform != 'linux' and role != 'plugin' else '')
+        for role, name in NAMES.items()]) - 1]
+    can_configure = sys.platform == 'linux' or args.role == 'plugin'
+    if not can_configure:
+        if action == 'local':
+            print('此角色须在目标 Linux 主机配置；请在那里用同一组合重新下载或导入完整离线发行包。')
+            return
+        print('本次仅取件；在目标 Linux 主机以原标签取件，或导入同一组合的完整离线发行包后配置。')
+    if args.role == 'laslog':
+        print(website.HOST_REQUIREMENTS)
     if action == 'local':
         args.assets = location('已有制品目录', args.assets)
         configure(args, deploy)
@@ -207,9 +241,9 @@ def source(args, offline, deploy):
         raise Cancelled
     print('正在获取并核对制品，请稍候…')
     lock = library.acquire(args, recommendation=lock)
-    print('已就绪：' + versions(lock, args.role))
-    if args.role == 'laslog':
-        website.description(args.assets / lock['assets']['laslog']['file'])
+    print('制品已核验，尚未配置：' + versions(lock, args.role))
+    if not can_configure:
+        return
     if yes('现在配置这个组件？', default=True):
         configure(args, deploy)
 
@@ -248,9 +282,32 @@ def existing(args, deploy):
     print('已保存非敏感选项。原服务未修改；可从此菜单选择“复用选项生成同版本的新目录”。')
 
 
+def status(args, deploy):
+    records, missing, damaged = library.list_records()
+    if missing or damaged:
+        library.report_incomplete(missing + damaged)
+    labels = [f'{NAMES[name]}  /  {root}' for root, name, _ in records]
+    selected = choose('检查组件状态（本机登记不是服务状态）', [*labels, '输入安装或已保留的候选目录']) - 1
+    if selected < len(records):
+        args.root, args.role, _ = records[selected]
+    else:
+        args.role = list(NAMES)[choose('选择组件', NAMES.values()) - 1]
+        args.root = location('安装根或候选根，而不是升级输出目录')
+    args.command = 'doctor'
+    args.status_menu = True
+    args.velocity = args.limbo = None
+    if args.role == 'plugin':
+        if yes('另核对 Velocity 和配套依赖？否则只预检插件及配置'):
+            args.velocity = location('固定的官方 Velocity JAR', file=True)
+            if yes('需要核对 LimboAPI JAR？默认等候方式需要'):
+                args.limbo = location('固定的 LimboAPI JAR', file=True)
+    deploy(args, None)
+
+
 def update(args, offline):
     args.command, args.interactive = 'update', True
     args.role = list(NAMES)[choose('准备更新 · 选择本机组件', NAMES.values()) - 1]
+    require(sys.platform == 'linux' or args.role == 'plugin', '请在原 Linux 主机准备此组件的更新；未获取制品。')
     roots = [root for root, _, _ in library.installed(args.role)]
     if roots:
         choice = choose('原配置目录', [*map(str, roots), '手动输入其他目录'])
@@ -320,7 +377,7 @@ def run(options, deploy):
     except (KeyboardInterrupt, OSError, ValueError, KeyError, TypeError):
         print('未能完成检查。可继续本机操作，请核对安装账号和本机记录。')
     if offline:
-        print('离线模式下不提供联网下载和更新检查。')
+        print('离线模式下不提供联网下载和更新检查；组件状态检查可能访问本机服务。')
     print('配置完成后请按提示手动启动服务。Ctrl+C 可取消当前操作。')
     actions = ['安装与配置', '管理已有组件', '检查与更新', '应用接入', '更多工具 · 导出监控配置']
     while True:
@@ -333,10 +390,13 @@ def run(options, deploy):
             if action == 1:
                 source(args, offline, deploy)
             elif action == 2:
-                if choose('管理已有组件', ['查看本机组件', '修改或复用已有配置']) == 1:
+                manage = choose('管理已有组件', ['查看本机组件', '修改或复用已有配置', '检查组件状态'])
+                if manage == 1:
                     library.show()
-                else:
+                elif manage == 2:
                     existing(args, deploy)
+                else:
+                    status(args, deploy)
             elif action == 3:
                 _updates(args, offline)
             elif action == 4:

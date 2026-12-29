@@ -1,4 +1,5 @@
 """Read-only operator plans. No implicit restore, credential rotation or database writes."""
+from hashlib import file_digest
 from pathlib import Path
 import os
 import re
@@ -40,11 +41,19 @@ def execute(args, site):
     if args.verify:
         require(os.name == 'posix', '请在 Linux 主机上核对归档和私有文件权限。')
         require(args.sha256 and re.fullmatch('[0-9a-f]{64}', args.sha256), '需提供可信的备份摘要。')
-        require(digest(private_file(args.verify)) == args.sha256, '备份字节与已保全摘要不符。')
-        with args.verify.open('rb') as stream:
+        # pg_restore receives the OS descriptor, so rewind it rather than a Python read buffer.
+        with private_file(args.verify).open('rb', buffering=0) as stream:
+            require(file_digest(stream, 'sha256').hexdigest() == args.sha256, '备份字节与已保全摘要不符。')
+            stream.seek(0)
             require(stream.read(5) == b'PGDMP', '仅接受 PostgreSQL custom-format 备份。')
-        subprocess.run(['pg_restore', '--list', args.verify], check=True, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, timeout=60)
+            stream.seek(0)
+            try:
+                subprocess.run(['pg_restore', '--list'], stdin=stream, check=True, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=60)
+            except FileNotFoundError:
+                raise ValueError('找不到 pg_restore；请先准备能读取该备份版本的 PostgreSQL 客户端。') from None
+            except subprocess.SubprocessError:
+                raise ValueError('pg_restore --list 无法读取归档目录；请核对客户端版本与原始备份。未尝试还原。') from None
         print('备份摘要及归档目录可读；仍须核对来源、完整性、最新性和独立空目标还原结果。')
         return
     require(not args.sha256, '仅 --verify 使用 --sha256。')

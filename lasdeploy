@@ -10,6 +10,7 @@ import shutil
 import stat
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import tomllib
 from zipfile import BadZipFile
 
@@ -83,38 +84,94 @@ def deploy(args, site):
     outside_git(root)
     if os.name == 'posix':
         require(re.fullmatch(r'/[A-Za-z0-9_./-]+', str(root)), '安装路径只允许字母、数字和 / . _ -。')
-    stamp = root / 'installation.json'
     module = MODULES[role]
     if args.command == 'doctor':
-        require(role == 'plugin' or not (args.limbo or args.velocity), '代理依赖只适用于插件检查。')
-        if os.name == 'posix':
-            require(root.stat().st_uid == os.geteuid() and stat.S_IMODE(root.stat().st_mode) == 0o700,
-                    '请使用安装账号和 0700 的角色目录。')
-        args.lock, saved = library.installation(root, role, inspect_candidate=True)
-        if role == 'plugin' and 'confirmed_config' in saved:
-            args.confirmed_config = saved['confirmed_config']
-            plugin.doctor(args, site, root)
-            return
-        if site is None and 'site' in saved:
-            site = ({'site': {'name': saved['site']}, **saved['settings']} if saved.get('guided')
-                    else settings.load(Path('site.toml')))
-        metadata = ('config_version', 'configured_at', 'source', 'guided')
-        require({k: v for k, v in saved.items() if k not in metadata} == receipt(args, site),
-                '安装记录、角色或站点配置不一致；请使用配置时的站点输入，不要重新初始化。')
-        module.doctor(args, site, root)
-        return
+        return diagnose(args, module)
+    require(sys.platform == 'linux' or role == 'plugin', '该组件的主机配置需要原生 Linux 文件系统。')
     require(not root.exists() and not root.is_symlink() and root.parent.is_dir(),
             '请指定尚不存在的目录，并先创建其受保护的父目录。')
+    if role == 'laslog' and not getattr(args, 'guided', False):
+        print(website.HOST_REQUIREMENTS)
     inputs = verified(args.assets.absolute(), role, lock=args.lock)
     if role == 'laslog':
-        args.spec = website.description(inputs['laslog'])
-    require(sys.platform == 'linux' or role == 'plugin', '该组件的主机配置需要原生 Linux 文件系统。')
-    site = wizard.prepare(args, site)
+        args.spec, can_provision = website.describe(inputs['laslog'])
+        if can_provision and getattr(args, 'allow_provision', False) and not getattr(args, 'check', False):
+            if wizard.database_mode():
+                uid = os.geteuid()
+                require(uid != 0 and os.getegid() != 0, '请以 Linux UID 和 GID 均非零的部署账号运行建库向导。')
+                parent = root.parent.stat()
+                require(parent.st_uid in (uid, 0) and not parent.st_mode & 0o022,
+                        '建库向导需要归当前账号或 root 所有、其他账号不可写的安装父目录。')
+                with TemporaryDirectory(prefix='.las-provision-', dir=root.parent) as temp:
+                    scratch = Path(temp)
+                    release = scratch / 'release'
+                    args.spec, available = website.extract(inputs['laslog'], release, args.lock)
+                    require(available, '发行包不包含建库向导。')
+                    supplied, output = wizard.database_paths(args.spec)
+                    website.provision_paths(args, scratch, Path(supplied['storage']), Path(supplied['web_root']), output)
+                    supplied.update(website.provision(args, release, scratch / 'database-result.json', output))
+                    print('已收到建库向导的有效交接；网站尚未配置。若取消后续配置，下次选“使用已有数据库配置”'
+                          '并填写交付的文件和标识；已生成的持久结果不会自动回滚。')
+                    install_component(args, site, module, inputs, release=release, supplied=supplied)
+                return
+    install_component(args, site, module, inputs)
+
+
+def diagnose(args, module):
+    root, role = args.root, args.role
+    require(sys.platform == 'linux' or role == 'plugin', '此组件的本机检查须在原 Linux 主机运行。')
+    require(role == 'plugin' or not (args.limbo or args.velocity), '代理依赖只适用于插件检查。')
+    if os.name == 'posix':
+        info = root.stat()
+        require(info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700,
+                '请使用安装账号和 0700 的角色目录。')
+    args.lock, saved = library.installation(root, role, inspect_candidate=True)
+    site_file = args.site
+    from_menu = getattr(args, 'status_menu', False)
+    if role == 'laslog' and 'site' not in saved:
+        require(site_file is None, '该 LASLOG 登记未绑定站点 TOML；请去掉 --site 重新检查，不要重新初始化。')
+    elif site_file is None and 'site' in saved and not saved.get('guided'):
+        if from_menu:
+            site_file = wizard.location('安装时的原站点 TOML（不要重新初始化）', file=True)
+        else:
+            site_file = Path('site.toml')
+            require(site_file.is_file(), '此登记需要原站点 TOML；请在组件命令前传 --site 指定原文件的绝对路径，不要重新初始化。')
+    try:
+        site = settings.load(site_file) if site_file is not None else (
+            {'site': {'name': saved['site']}, **saved['settings']} if 'site' in saved else None)
+    except OSError:
+        raise ValueError('无法读取站点 TOML；请从组件命令前的 --site 传入原文件的绝对路径，'
+                         '核对权限，不要重新初始化。') from None
+    if site_file is not None:
+        require(role in settings.roles(site), '该角色未在所选站点配置中启用；请使用安装时的原文件。')
+    if role == 'plugin' and 'confirmed_config' in saved:
+        args.confirmed_config = saved['confirmed_config']
+    else:
+        metadata = ('config_version', 'configured_at', 'source', 'guided')
+        require({k: v for k, v in saved.items() if k not in metadata} == receipt(args, site),
+                '安装登记与所选站点不一致；请核对原账号、目录和原站点 TOML，不要重新初始化。')
+    print('正在执行本机组件检查，不启停服务或更新登记。')
+    try:
+        module.doctor(args, site, root)
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError('组件检查失败；请核对本机依赖与文件权限，再按随包运维指南排查。'
+                         '不要重装、重新初始化或把登记视为运行状态。') from None
+    if role == 'laslog':
+        print('组件检查通过；不代表公网 HTTPS、登录、撤销同步或业务已验收。')
+
+
+def install_component(args, site, module, inputs, *, release=None, supplied=None):
+    root, role = args.root, args.role
+    site = wizard.prepare(args, site, supplied=supplied)
     root.mkdir(mode=0o700)
     keep = False
     try:
-        config_version = module.install(args, site, inputs, root)
+        if release is None:
+            config_version = module.install(args, site, inputs, root)
+        else:
+            config_version = website.install(args, site, inputs, root, release=release)
         if getattr(args, 'check', False):
+            print('仅预检：未保留新配置或安装登记。')
             return
         write_file(root / wizard.PROFILE, library.profile_text(args.overrides))
         data = receipt(args, site)
@@ -123,14 +180,14 @@ def deploy(args, site):
         data['guided'] = getattr(args, 'guided', False)
         if config_version is not None:
             data['config_version'] = config_version
-        write_file(stamp, json.dumps(data, indent=2) + '\n')
+        write_file(root / 'installation.json', json.dumps(data, indent=2) + '\n')
         library.remember('installed', root, role, args.lock)
         keep = True
     finally:
         # Only the exclusive new staging directory is ours. Never touch an operator database.
         if not keep:
             shutil.rmtree(root)
-    print(f'{role} 文件已安装到 {root}，未启动进程或开放入口。')
+    print(f'{role} 配置已生成并登记到 {root}；未启动服务或开放入口。')
 
 
 def main():
@@ -141,9 +198,15 @@ def main():
         wizard.run(args, deploy)
         return
     if command in (None, 'list', 'check-update'):
-        library.show(role, check=command != 'list', include_rc=getattr(args, 'include_rc', False))
+        complete = library.show(role, check=command != 'list', include_rc=getattr(args, 'include_rc', False))
+        if complete is False:
+            raise SystemExit(1)
         return
     if command in ('download', 'import'):
+        if role == 'laslog':
+            print(website.HOST_REQUIREMENTS)
+        elif sys.platform != 'linux' and role != 'plugin':
+            print('在本机仅取件；主机配置须在目标 Linux 主机使用同一组合。')
         library.acquire(args)
         return
     if command == 'access':
@@ -159,7 +222,8 @@ def main():
         args.site = args.site or Path('site.toml')
         settings.initialize(args)
         return
-    standalone = not args.site and (command == 'doctor' or role == 'laslog' and command == 'configure')
+    standalone = command == 'doctor' or not args.site and (
+        role == 'laslog' and command == 'configure' or command in ('backup', 'restore') and args.verify is not None)
     site = None if standalone else settings.load(args.site or Path('site.toml'))
     if role and site:
         require(role in settings.roles(site), '该角色未在站点配置中启用。')

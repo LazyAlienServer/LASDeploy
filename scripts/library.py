@@ -69,16 +69,23 @@ def installation_files(directory, role):
 PLUGIN_CONFIG = 'plugins/lasvcplugin/gateway.properties'
 
 
-def active_pin(directory):
+def active_pin(directory, *, read_only=False):
     # A site keeps its original slot across directory changes. Replace it atomically:
     # no window where neither (or both) versions appear in check-update.
     path = pin('installed', directory)
     if path.exists():
         require(registered(path)[0] == directory, '此目录已由后续安装替代，请使用当前目录。')
         return path
+    incomplete = False
     for entry in home().glob('installed-*.json'):
-        if registered(entry)[0] == directory:
-            return entry
+        try:
+            if registered(entry)[0] == directory:
+                return entry
+        except RECORD_ERRORS:
+            if not read_only:
+                raise
+            incomplete = True
+    require(not incomplete, '本机索引有损坏，无法确定该目录身份；请先核对原记录。')
     return path
 
 
@@ -105,7 +112,7 @@ def registered(path):
     require(not path.is_symlink() and stat.S_ISREG(path.stat().st_mode), '本机索引无效。')
     record = json.loads(path.read_bytes())
     directory, role, lock = Path(record['path']), record['role'], record['lock']
-    require(role in ROLES and directory.is_absolute(), '组件登记无效。')
+    require(role in ROLES and directory.is_absolute() and str(directory).isprintable(), '组件登记无效。')
     if lock != LOCK:
         distribution.validate_lock(lock)
     return directory, role, lock, record.get('files')
@@ -121,8 +128,8 @@ def selected(directory, role=None):
     return lock
 
 
-def installation(directory, role, *, inspect_candidate=False):
-    path = active_pin(directory)
+def installation(directory, role, *, inspect_candidate=False, with_files=False):
+    path = active_pin(directory, read_only=inspect_candidate)
     if inspect_candidate and role == 'laslog' and not path.exists():
         path = pin('prepared', directory)
     require(path.exists(), '未找到本机配置记录，请核对安装账号；旧版请使用相应发行工具。')
@@ -134,7 +141,8 @@ def installation(directory, role, *, inspect_candidate=False):
     stamp = directory / 'installation.json'
     require(saved == directory and name == role and not stamp.is_symlink()
             and installation_files(directory, role) == files, '安装目录、配置工具或记录已变更，停止检查。')
-    return lock, json.loads(stamp.read_bytes())
+    receipt = json.loads(stamp.read_bytes())
+    return (lock, receipt, files) if with_files else (lock, receipt)
 
 
 def versions(lock, role):
@@ -146,25 +154,54 @@ def identity(lock, role):
             'sha256': {key: lock['assets'][key]['sha256'] for key in ROLES[role]}}
 
 
+RECORD_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, IndexError)
+
+
+def _local_record(root, role, lock, files):
+    require(isinstance(files, dict), '安装文件登记无效。')
+    if role == 'plugin' and PLUGIN_CONFIG in files:
+        jar = root / 'plugins' / lock['assets']['plugin']['file']
+        if not jar.is_file() or jar.resolve() != jar or digest(jar) != lock['assets']['plugin']['sha256']:
+            return False
+        config = root / PLUGIN_CONFIG
+        require(config.is_file() and config.resolve() == config and digest(config) == files[PLUGIN_CONFIG],
+                '代理配置与登记不一致，请核对切换状态。')
+        return True
+    stamp = root / 'installation.json'
+    if not stamp.is_file() or stamp.is_symlink():
+        return False
+    require(root.resolve() == root and installation_files(root, role) == files,
+            '安装目录或文件与登记不一致，请核实制品来源。')
+    return True
+
+
 def installed(role):
     for path in sorted(home().glob('installed-*.json')):
         root, name, lock, files = registered(path)
         if role and name != role:
             continue
-        if name == 'plugin' and PLUGIN_CONFIG in files:
-            jar = root / 'plugins' / lock['assets']['plugin']['file']
-            if not jar.is_file() or jar.resolve() != jar or digest(jar) != lock['assets']['plugin']['sha256']:
-                print(f'{name} · {root}：已登记 JAR 与磁盘不一致，请核对切换状态。')
-                continue
-            yield root, name, lock
-            continue
-        stamp = root / 'installation.json'
-        if not stamp.is_file() or stamp.is_symlink():
-            print(f'{name} · {root}：安装记录不可用，未纳入检查。')
-            continue
-        require(root.resolve() == root and digest(stamp) == files['installation.json'],
-                '安装记录与本机登记不一致，请核实制品来源。')
+        require(_local_record(root, name, lock, files),
+                '本机登记文件缺失或有变化；请核对对应安装，未执行后续操作。')
         yield root, name, lock
+
+
+def list_records():
+    records, unavailable, damaged = [], 0, 0
+    for path in sorted(home().glob('installed-*.json')):
+        try:
+            root, role, lock, files = registered(path)
+            if _local_record(root, role, lock, files):
+                records.append((root, role, lock))
+            else:
+                unavailable += 1
+        except RECORD_ERRORS:
+            damaged += 1
+    return records, unavailable, damaged
+
+
+def report_incomplete(count):
+    print(f'{count} 条登记无法核对。请用原部署账号核对私有索引、原安装目录及故障恢复记录；'
+          '不要编辑索引或重新初始化。未核对不等于无安装、已更新或已停止。')
 
 
 def compare(local, new, role, *, downloading=False):
@@ -186,16 +223,25 @@ def compare(local, new, role, *, downloading=False):
 
 
 def show(role=None, *, check=False, include_rc=False, startup=False):
-    records = list(installed(role))
-    if not records:
-        print('本机还没有匹配的已配置组件。仅下载制品不会登记为已安装。')
+    if check and not startup:
+        records, unavailable, damaged = list(installed(role)), 0, 0
+    else:
+        records, unavailable, damaged = list_records()
+    failures = unavailable + damaged
+    if failures:
+        report_incomplete(failures)
+    if not records and not failures:
+        print('本机还没有匹配的登记。仅下载、预检或保留候选均不算已登记。')
         return
     if startup or not check:
         for root, name, lock in records:
             current = '、'.join(f'{key} {v}' for key, v in versions(lock, name).items())
-            print(f'  {current} · {root}' if name != 'monitoring' else f'  监控（{current}）· {root}')
-    if not check:
-        return
+            label = f'监控（{current}）' if name == 'monitoring' else current
+            print(f'  已登记（运行状态未知） · {label} · {root}')
+    if failures or not check:
+        if failures and check:
+            print('更新状态未知：登记不完整，未检查推荐版本。')
+        return not damaged
     if startup:
         print('正在检查更新…  Ctrl+C 跳过')
     releases = {}
@@ -240,5 +286,5 @@ def acquire(args, *, recommendation=None):
         except BaseException:
             shutil.rmtree(target)
             raise
-    print(f"{lock['suite']}：已核验 {role} 的 {len(files)} 项制品，保存到 {target}。未运行或切换软件。")
+    print(f"{lock['suite']}：已核验 {role} 的 {len(files)} 项制品，保存到 {target}。仅取件，尚未配置或切换。")
     return lock
