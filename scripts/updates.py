@@ -206,14 +206,18 @@ def stage(args, old, receipt, files, candidate):
     write_file(candidate / 'overrides.toml', library.profile_text(choices))
 
 
-def website_guidance(candidate, old_version, version):
+def website_guidance(candidate, old_version, version, receipt):
     print('切换前停写并阻断重连，核验业务库和私有卷的配对备份；单独保全密钥、外部秘密和最新独立台账，核对台账头和业务重放检查点。')
     if old_version == version:
         print('同版本只准备配置，不执行数据库升级。按目标手册复核在用配置和数据后再切换。')
     else:
         print('按目标手册核实支持的起点和切换顺序；该版要求离线升级时，先完成规定步骤再启动，不用 start 代替迁移。迁移后不能只回退 JAR。')
     print('不要执行新装初始化或 repair。切换同批前后端，开放入口前核对健康、迁移历史、存储标识、登录和撤销。')
-    print(f'用 doctor laslog --root {candidate} 核验实际候选，再确认切换。')
+    if 'site' in receipt and not receipt.get('guided'):
+        print('将 ORIGINAL_SITE_TOML 指向原站点 TOML 的绝对路径，不要用新站点文件。')
+        print(f'用原启动器运行 --site "$ORIGINAL_SITE_TOML" doctor laslog --root "{candidate}" 核验实际候选，再确认切换。')
+    else:
+        print(f'用原启动器运行 doctor laslog --root "{candidate}"（不传 --site）核验实际候选，再确认切换。')
     print(f'目标发行指南：{website.release_guide(version, candidate / "release")}')
 
 
@@ -275,7 +279,7 @@ def confirm_update(args, confirm=None):
     outside_git(source)
     print(f'{role}：{source} → {library.versions(lock, role)[role]}')
     if not (confirm('已完成手动切换和外部检查，核验后更新本机记录？') if confirm else args.confirm == 'switched'):
-        print('未确认切换，原登记不变。')
+        print('仅核对准备记录；未确认切换、未检查运行服务，原登记不变。')
         return
     with _exclusive_switch():
         slot = library.active_pin(source)
@@ -299,7 +303,7 @@ def confirm_update(args, confirm=None):
                 '核验期间登记或候选有变化，请重新检查。')
         library.remember('installed', current, role, lock, slot=slot, proof={'confirmed': str(output),
                          'time': datetime.now(timezone.utc).isoformat()})
-    print(f'本机版本记录已更新：{current}。未修改服务、凭据或代理日志。')
+    print(f'本机版本记录已更新：{current}。未修改服务、凭据或代理日志；登记不等于业务放行。')
     if role == 'plugin':
         print('只核对了代理磁盘文件与离线预检，不代表 Velocity 已加载插件或已完成网关绑定。')
 
@@ -359,10 +363,10 @@ def execute(args, confirm=None):
                 require(_revision(library.active_pin(root)) == revision, '准备期间版本记录已变更。')
                 library.remember('prepared', candidate, role, args.lock, proof=_proof(output, role, revision))
     except Discard:
-        print('未保留候选或备份。原配置未变。')
+        print('仅预检：未保留候选或备份。原配置和登记未变。')
         return
-    print('已准备，未切换。备份仅含配置，不代替数据库、作品卷、外部秘密或日志备份。请私密保管。')
+    print('已保留候选和配置备份，未切换或登记。配置备份不代替数据库、作品卷、外部秘密或日志备份。请私密保管。')
     if role == 'laslog':
-        website_guidance(candidate, old['laslog']['version'], args.lock['laslog']['version'])
+        website_guidance(candidate, old['laslog']['version'], args.lock['laslog']['version'], receipt)
     if role in SWITCHABLE:
         print(f'完成手动切换和检查后，选择“检查与更新 → 确认已切换的网站或代理插件”，升级输出目录：{output}')

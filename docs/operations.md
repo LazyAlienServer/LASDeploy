@@ -28,7 +28,9 @@ python3 LASDeploy/lasdeploy check-update         # 仅检查更新
 python3 LASDeploy/lasdeploy check-update plugin  # 仅查插件
 ```
 
-已用 RC 的组件也检查预发布，稳定版需显式加 `--include-rc`。检查不下载组件、不切换、不重启；网络或验收信息有误时不能认定已是最新版。`installation.json` 记录该角色的版本、摘要和配置时间；私有索引默认放在 `~/.lasdeploy`（可用 `LASDEPLOY_HOME` 指定仓库外的私有绝对路径）。不扫描磁盘，不把口令或密钥写入索引。保留该目录及原发行材料。
+已用 RC 的组件也检查预发布，稳定版需显式加 `--include-rc`。检查不下载组件、不切换、不重启；网络、验收信息或登记不完整时不能认定已是最新版。`installation.json` 记录该角色的版本、摘要和配置时间；私有索引默认放在 `~/.lasdeploy`（可用 `LASDEPLOY_HOME` 指定仓库外的私有绝对路径）。不扫描磁盘，不把口令或密钥写入索引。保留该目录及原发行材料。
+
+`list` 和菜单「查看本机组件」只展示本机登记，不探测服务。部分记录损坏时仍列出能核对的登记，并报告无法核对的项；不要把输出当成完整现状。仅取件、`--check`、预检、取消或保留候选都不等于安装登记；命令成功也不表示已切换或放行。发生独立恢复后，索引仍可能指向旧记录而不是正在运行的恢复目标。先核对恢复记录、实际配置目录和正在运行的实例；不要手改索引、重新初始化或把降级重登记当成恢复。
 
 ## 先在准备机核对一次
 
@@ -127,6 +129,25 @@ ld doctor laslog --root "$LOG"
 
 首次启动前异机加密保全密钥、卷及台账标识。审阅 `nginx.conf`，在 `nginx -t` 成功后加载。只公开静态根；公网 `/actuator/` 应为 404。限制入口验证登录、退出、资格与撤销同步，再按 `release/guide/runbook.md` 用授权主机终端与浏览器共同确认首位网站管理员。健康检查通过不代表可以发放权限。
 
+### 检查安装与运行状态
+
+菜单「管理已有组件 → 检查组件状态」调用和 `doctor` 相同的本机检查，不修改安装或索引。选择实际安装根（候选用 `candidate/`），不是外层升级目录。
+
+**菜单建的 LASLOG** 不绑定站点 TOML。启动菜单或运行 `doctor` 都不要传 `--site`，也不要用自动加这个参数的 `ld`。工具不读取当前目录的 `site.toml`，显式传入也会拒绝。**批量建的 LASLOG** 应使用原站点 TOML：菜单未传 `--site` 会请你选择原文件；命令行应在子命令前传原文件的绝对路径，仍兼容在原工作目录读取 `site.toml`。不匹配就核对原账号、目录和输入，不重新初始化。
+
+下例的 `TOOL` 是便携启动器绝对路径，`LOG` 是要核查的安装根或候选根；用源码时在启动器前加 `python3 -B`。
+
+```bash
+# 菜单建站
+"$TOOL" doctor laslog --root "$LOG"
+# 批量建站
+"$TOOL" --site "$ORIGINAL_SITE_TOML" doctor laslog --root "$LOG"
+```
+
+网站检查涉及本机镜像、挂载、静态文件及健康，不验证公网 HTTPS、登录和撤销。插件调用真实 Java 离线预检；另提供 Velocity（及适用的 LimboAPI）才核对二进制摘要，仍不验证代理在运行或真实网关绑定。
+
+日常启用用原安装根的 `./start`，状态可核对 `./health` 和组件检查。失败或中断时先确认失败发生在哪一步；如果已经尝试启动，即使报错，容器也可能已经创建或运行。保持入口隔离，按该安装的 `release/guide/runbook.md` 使用原账号、安装根、Compose 环境和项目名核对状态、日志，必要时只停止该网站项目。不要使用无范围的 `docker compose down` 或重跑初始化。
+
 ## 游戏代理
 
 站点先启用 `minecraft.enabled`，需要统计再开 `activity`。空 `waiting_server` 使用清单固定版本的 LimboAPI，配置 `pre-limbo-profile-request-plugins: ['lasvcplugin']`。否则填写精确、区分大小写的受限等候服名，不将其加入自动选服、强制主机或业务绑定。不要在两个模式间自动回退。
@@ -179,7 +200,7 @@ python3 LASDeploy/lasdeploy --assets "$NEW_FILES" update laslog --root "$LOG" --
 
 选择 RC 时加 `--include-rc`。不降级，不接受同版本制品变化。只有确认后才保留 `candidate/`、原配置的私有 `backup/` 和记录版本及摘要的 `prepared.json`。候选使用绝对路径，不要搬动。操作不会停服、加载镜像、改数据库或将候选标为已安装。备份可能含密钥，应加密保全。切换前重新核实现场未变化，单独备份数据与外部秘密。数据库发生不兼容变化后不能仅回退二进制。
 
-- **网站**：适用于有本机记录、已初始化且作品卷已登记的站点。保留显式选项，其余采用新版默认值。新增必填项由向导询问，脚本用 `--answers` 补充；可指定新的 `web_root`。更名、删除或类型变更由新版组件转换；无法验证时停止。保留候选后阅读 `candidate/release/README.md`；缺少手册时看目标标签对应的发行指南。同版本只准备配置；跨版本按目标手册核实支持的起点与步骤，该版要求离线升级时须完成后再启动，不能用 `start` 代替迁移。切换前停写并阻断重连，核验业务库与私有卷的配对备份，单独保全密钥、外部秘密和最新独立台账，核对台账头和重放检查点。不要重新初始化或 `repair`；切换同批前后端后，先限制入口检查健康、迁移历史、存储标识、登录及撤销，再用 `doctor laslog --root "$UPGRADE/candidate"` 核验并确认切换。
+- **网站**：适用于有本机记录、已初始化且作品卷已登记的站点。保留显式选项，其余采用新版默认值。新增必填项由向导询问，脚本用 `--answers` 补充；可指定新的 `web_root`。更名、删除或类型变更由新版组件转换；无法验证时停止。保留候选后阅读 `candidate/release/README.md`；缺少手册时看目标标签对应的发行指南。同版本只准备配置；跨版本按目标手册核实支持的起点与步骤，该版要求离线升级时须完成后再启动，不能用 `start` 代替迁移。切换前停写并阻断重连，核验业务库与私有卷的配对备份，单独保全密钥、外部秘密和最新独立台账，核对台账头和重放检查点。不要重新初始化或 `repair`；切换同批前后端后，先限制入口检查健康、迁移历史、存储标识、登录及撤销，再按[原站点的输入方式检查](#检查安装与运行状态)，将安装根设为 `$UPGRADE/candidate`，最后确认切换。
 - **已有 Velocity**：支持原版受信 JAR 和 format=1 配置；Java 25 离线预检用临时环境，不查真实授权。可显式选 `--domain`、`--waiting-server` 或 `--limbo`。确认后停代理、保全原 JAR 和 journal，只换新 JAR 和配置。不要复制目录覆盖、重置 journal 或从候选启动。用原凭据环境和原日志位置再次 preflight；切换域名前先核对网关归属。
 - **身份服务**：保留原 ZIP 和原安装目录。核验迁移前缀、签名身份和备份摘要，候选继续引用原配置、私钥和秘密；不重新登记或 bootstrap。预检不代替在隔离库做恢复演练。
 - **监控**：仅生成可比较的配置。手工合并自定义规则，保留原秘密，校验并重载后实测告警和恢复。
@@ -210,7 +231,6 @@ ld list
 ld upgrade laslog --check --previous "$ORIGINAL_RC1_ZIP"
 ld upgrade plugin --check --previous "$ORIGINAL_STOCK_JAR"
 ld backup laslog --plan
-ld backup laslog --verify "$DUMP" --sha256 "$TRUSTED_SHA256"
 ld restore laslog --plan
 ```
 
@@ -218,7 +238,14 @@ ld restore laslog --plan
 
 ### 备份与恢复
 
-在对应数据库的 Linux 运维主机执行。`backup --plan` 需要在站点配置中启用备份；`backup --verify` 仅核对当前账号独占的 `0600` PostgreSQL custom-format 归档是否匹配独立保全的摘要，以及 `pg_restore --list` 能否读取目录。两者也适用于 `sso`。这些命令和 `restore --plan` 不安排任务、不删旧文件、不还原数据库。升级目录中的 `backup/` 只收原配置，不是数据库备份。
+在有相应 PostgreSQL 客户端的 Linux 运维主机执行。`backup --plan` 和 `restore --plan` 仍需站点文件，前者还要启用备份。`backup --verify` 和 `restore --verify` 只核对当前账号独占的 `0600` PostgreSQL custom-format 归档、独立保全的 SHA-256，以及 `pg_restore --list` 能否读取目录；不传 `--site` 时不读取站点文件，即使当前目录存在该文件。显式给出 `--site` 时仍会验证该文件。以下两条任选其一，也可用于 `sso`：
+
+```bash
+"$TOOL" backup laslog --verify "$DUMP" --sha256 "$TRUSTED_SHA256"
+"$TOOL" restore laslog --verify "$DUMP" --sha256 "$TRUSTED_SHA256"
+```
+
+`--plan` 和 `--verify` 不安排任务、不删旧文件、不还原数据库。升级目录中的 `backup/` 只收原配置，不是数据库备份。
 
 - **网站**：停写，配对备份业务数据库与整个作品卷（含标记和 UUID），另行加密保全外置密钥及独立删除台账的最新状态、UUID、head 和连续 WAL。还原只在隔离的空目标演练，不将独立台账和业务库一同回档。按对应包的 `guide/recovery.md` 重放并运行 `recovery-check`。
 - **身份服务**：保全数据库、签名身份及 pepper；恢复按该 SSO 包的 `docs/zh-CN/recovery.md` 执行，恢复原 pepper、轮换签名密钥与安全代次，验证旧登录失效和消费方同步。升级预检与灾难恢复不是同一流程。

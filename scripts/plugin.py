@@ -252,5 +252,7 @@ def doctor(args, site, root):
     if args.limbo:
         require(digest(args.limbo) == args.lock['runtime']['limbo_sha256'], 'LimboAPI 版本不符。')
     run(['java', '-jar', jar, 'preflight', path], cwd=root)
-    if not args.velocity:
+    if args.velocity:
+        print('插件及配置离线预检通过；已核对指定的 Velocity 及适用依赖摘要，未验证代理运行或业务绑定。')
+    else:
         print('仅预检插件及配置，未提供 Velocity 二进制；未验证代理运行和业务绑定。')

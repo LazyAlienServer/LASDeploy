@@ -9,7 +9,7 @@ import descriptor
 import distribution
 import library
 import website
-from common import private_file, require, unpack
+from common import private_file, require
 
 
 def versions(old, target, role, *, allow_rc=False, same=False):
@@ -90,9 +90,8 @@ def changes(previous, current, saved):
 def website_candidate(args, old, inputs, destination, extra):
     previous = descriptor.parse((args.root / 'release' / website.SPEC).read_bytes(), 'laslog')
     require(previous['config_version'] == old['config_version'], '旧配置描述与安装记录不一致。')
-    current = website.description(inputs['laslog'])
     release = destination / 'release'
-    unpack(inputs['laslog'], release)
+    current, _ = website.extract(inputs['laslog'], release, args.lock)
     saved = translate(previous, current, overrides(args.root), release)
     # A live site's private files are bound by the component. Never re-run ledger bootstrap.
     reused = {f['key'] for f in previous['fields'] if f['type'] == 'private_file'}
