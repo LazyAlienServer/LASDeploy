@@ -10,16 +10,15 @@
 
 ## 按组件获取或检查更新
 
-以下示例使用源码版（Python 3.11+，无需 pip），工作目录是 Git 外的私有目录，`LASDeploy/` 是其下的工具目录。使用便携工具时把 `python3 LASDeploy/lasdeploy` 换成 `./LASDeploy/lasdeploy` 或 `.\LASDeploy\lasdeploy.exe`。将 `--site`、`--assets` 放在子命令之前；角色的选项放在角色之后。安装或升级前用 `--help` 核对所装版本的参数。
+以下示例使用源码版（Python 3.11+，无需 pip），工作目录是 Git 外的私有目录，`LASDeploy/` 是其下的工具目录。使用便携工具时把 `python3 LASDeploy/lasdeploy` 换成 `./LASDeploy/lasdeploy` 或 `.\LASDeploy\lasdeploy.exe`。将 `--site`、`--assets` 放在子命令之前；角色的选项放在角色之后。安装或升级前用 `--help` 核对所装版本的参数。联网取件前，先在当前终端将 `COMBINATION_TAG` 设为已核对的完整 `las-set-…` 标签。
 
 ```bash
-python3 LASDeploy/lasdeploy --assets ./proxy-files download plugin --include-rc
-python3 LASDeploy/lasdeploy --assets ./website-files download laslog
-python3 LASDeploy/lasdeploy --assets ./history download laslog --tag "$COMBINATION_TAG"
-python3 LASDeploy/lasdeploy --assets ./offline-files import laslog "$OFFLINE_ZIP" --sha256 "$TRUSTED_SHA256"
+python3 LASDeploy/lasdeploy --assets ./proxy-files download plugin --tag "${COMBINATION_TAG:?请填写完整组合标签}"
+python3 LASDeploy/lasdeploy --assets ./website-files download laslog --tag "${COMBINATION_TAG:?请填写完整组合标签}"
+python3 LASDeploy/lasdeploy --assets ./offline-files import laslog "${OFFLINE_ZIP:?请指定同标签离线 ZIP}" --sha256 "${TRUSTED_SHA256:?请填独立核对的摘要}"
 ```
 
-以上独立示例各用一个新目录。角色为 `sso`、`laslog`、`plugin` 或 `monitoring`。默认只选稳定组合；没有稳定版时明确加 `--include-rc`，或从 [LASDeploy Releases](https://github.com/LazyAlienServer/LASDeploy/releases) 选完整组合标签。按组件在线获取时只下载所需制品及推荐信息，核对 GitHub 摘要、验收报告和包内容；离线导入需要从可信渠道独立确认整包 SHA-256。失败时不采用未通过核验的文件。下载不代表已配置，后续命令须使用同一账号和同一个 `--assets` 目录。
+只执行本机角色所需的一条取件命令：各用新目录，角色可为 `sso`、`laslog`、`plugin` 或 `monitoring`。联网下载一律用[已核对的完整标签](installation.md#开始前)；不要为重试删掉 `--tag`，空标签会阻止命令执行。离线导入指定该标签下已核对的整包和独立可信摘要。下载或导入成功不代表已配置；后续用同一账号和该次取件的 `--assets` 目录。
 
 ```bash
 python3 LASDeploy/lasdeploy list                 # 本机登记，不联网
@@ -34,7 +33,7 @@ python3 LASDeploy/lasdeploy check-update plugin  # 仅查插件
 
 ## 先在准备机核对一次
 
-若一次安装多个角色，从同一 Release 下载 `recommended.toml`、离线 ZIP、`acceptance.json` 和 `SHA256SUMS`，在空目录用 `sha256sum -c --strict SHA256SUMS` 核验，解压后用 `cmp recommended.toml LASDeploy/versions/candidate.toml` 核对。源码中的[清单](../versions/candidate.toml)只是候选输入，`local-candidate` 只供本地验证。以下示例使用完整离线包的 `artifacts/`；只下载一个角色时换成对应目录，使用 `validate --role 角色`。
+完整离线包：将[选定组合](installation.md#开始前)同一 Release 的四件附件放入空目录，用 `sha256sum -c --strict SHA256SUMS` 核验，并从独立可信渠道核对 ZIP 摘要后再解压；用 `cmp recommended.toml LASDeploy/versions/candidate.toml` 核对内外锁，验收报告也应与包内原件一致。源码的[清单](../versions/candidate.toml)是候选输入，不是发布锁；`local-candidate` 只供本地验证。以下示例使用已核验离线包的 `artifacts/`；只取本机角色时用对应取件目录及 `validate --role 角色`。
 
 后文的 `ld` 是下面定义的 Bash 函数，不是系统的链接器。请在各自的工作目录定义它，按本机实际路径设置变量；便携 Linux 把函数中的 `python3 -B "$PWD/LASDeploy/lasdeploy"` 换成 `"$PWD/LASDeploy/lasdeploy"`。没有现成 `site.toml` 才运行 `init`，它不会覆盖已有文件。
 
@@ -50,12 +49,12 @@ ld plan
 
 也可以 `ld init`，再按[模板](../config/site.example.toml)替换新建 `site.toml` 中的占位域名。`ld validate --site-only` 只检查配置，不验制品。对完整离线包，`ld validate` 会检查清单中的所有制品，包括 SDK 和独立网页；分机只拿本角色制品时，改用 `ld validate --role 角色`，不要先运行上例的完整校验。分机优先在各目标机用同一组合标签下载或导入，避免让某机的私有索引代替本机登记。手工分发时须保留该组合离线包的工具（含同一版本清单）与相同的公开站点文件，并按下表只分发本机角色制品（键名对应清单 `[assets.*].file`）。**不要复制所有角色的秘密。** 锁文件和工具必须来自可信渠道，不能仅凭同目录的校验文件建立信任。
 
-| 角色 | 制品键 | 运行条件 |
-| --- | --- | --- |
-| sso | sso、prepare、registration | Java 21 keytool、已审 SSO 与 PostgreSQL 18 镜像、Compose、主机 Nginx |
-| laslog | laslog、image | PostgreSQL 与 psql 18.4、Java 21 主机工具、Linux Docker Compose、主机 Nginx |
-| plugin | plugin、plugin_info、properties | Java 25、官方 Velocity 4.1.0 build 22；默认另需固定 LimboAPI |
-| monitoring | sso、laslog | 从两个完整 ZIP 提取相应规则，不需要服务端源码或业务凭据 |
+| 角色 | 制品键 |
+| --- | --- |
+| sso | sso、prepare、registration |
+| laslog | laslog、image |
+| plugin | plugin、plugin_info、properties |
+| monitoring | sso、laslog |
 
 安装账户使用 Linux 私有目录（`0700`）、文件（`0600`），不使用 Git 目录、符号链接或共享可写路径。以下变量都是本机绝对路径或公开标识；密码只用秘密文件或专门的进程环境。每个 `--root` 必须尚不存在。用 `ld install 角色 --help` 查看参数。
 
@@ -72,7 +71,7 @@ ld install sso --root "$SSO" --project las-sso --kid "$SIGNING_KID" \
 ld doctor sso --root "$SSO"
 ```
 
-按目标容量调整资源限制。检查 `deployment/` 下的密钥、Nginx、TLS 及实际容器 UID 的只读权限。按所装 RC3 包的 `docs/zh-CN/deployment.md` 依次启动数据库、迁移、授权、交互创建首位身份管理员，再启动服务。
+按目标容量调整资源限制。检查 `deployment/` 下的密钥、Nginx、TLS 及实际容器 UID 的只读权限。部署与初始化按所装 LAS SSO [同版手册](installation.md#开始前)执行。
 
 ### 导出网站接入文件
 
@@ -108,26 +107,19 @@ ld access laslog --root "$SSO" --epoch "$VERIFIED_EPOCH"
 python3 LASDeploy/lasdeploy --assets ./website-files configure laslog --root "$LOG"
 ```
 
-可加 `--advanced` 显示高级选项；指定 `--site` 时沿用站点公开参数。也可用 `--answers 文件` 提供以字段标识为键的扁平 JSON 对象；开关与数字使用原生类型，关闭的子项省略，私密材料只填文件路径。加 `--check` 只预检并清理临时目录。正式生成后，从下方台账确认步骤开始，**不要再执行 install**。`install laslog` 是同一生成流程的站点批处理入口，新增参数可用 `--answers` 补充，不得覆盖已提供项。
+可加 `--advanced` 显示高级选项；指定 `--site` 时沿用站点公开参数。也可用 `--answers 文件` 提供以字段标识为键的扁平 JSON 对象；开关与数字使用原生类型，关闭的子项省略，私密材料只填文件路径。加 `--check` 只预检并清理临时目录。正式生成后不要再执行 `install`：`install laslog` 是同一生成流程的站点批处理入口，新增参数可用 `--answers` 补充，不得覆盖已提供项。
 
-先按 LASLOG 包的 `guide/recovery.md` 建空业务库、独立台账库及最小权限账号。按 `deploy/database/pg_service.conf.example` 配置回环端点；每个运行账号单独用一个只含精确匹配行的 `passfile`。台账 UUID 独立保全。`STORE` 是已建空私有目录，`WEB_ROOT` 是 Nginx 可访问的父目录下尚不存在的静态根。应用使用专用非 root 用户。仅全新空台账提供 `--ledger-owner` 和临时管理员配置，**已有台账去掉该参数并跳过 install-ledger**。
+按所选 LASLOG [同版手册](installation.md#开始前)准备数据库配置和台账标识。`STORE` 是已建空私有目录，`WEB_ROOT` 是 Nginx 可访问的父目录下尚不存在的静态根。以下是全新空台账的示例；`LEDGER_OWNER` 是按手册准备的 `NOLOGIN` 角色，已有台账不传 `--ledger-owner`，不重建台账。
 
 ```bash
 PSQL=$(realpath "$(command -v psql)")
 ld install laslog --root "$LOG" --handoff "$HANDOFF" --service-file "$SERVICE_FILE" \
   --psql "$PSQL" --ledger-id "$LEDGER_ID" \
   --storage "$STORE" --web-root "$WEB_ROOT" --tls-cert "$TLS_CERT" --tls-key "$TLS_KEY" \
-  --ledger-owner laslog_ledger_owner
-# 仅新装且确认目标隔离、两库为空：
-"$LOG/install-ledger" --confirm clean-install
-"$LOG/prepare-site"
-"$LOG/load-image"
-"$LOG/publish-static"
-"$LOG/start"
-ld doctor laslog --root "$LOG"
+  --ledger-owner "$LEDGER_OWNER"
 ```
 
-首次启动前异机加密保全密钥、卷及台账标识。审阅 `nginx.conf`，在 `nginx -t` 成功后加载。只公开静态根；公网 `/actuator/` 应为 404。限制入口验证登录、退出、资格与撤销同步，再按 `release/guide/runbook.md` 用授权主机终端与浏览器共同确认首位网站管理员。健康检查通过不代表可以发放权限。
+工具只生成配置。按安装目录 `release/README.md` 及其运行手册完成台账、镜像、静态文件和启动操作，再用下节方式检查；不要把 `configure` 或 `install` 成功当作已启动或已开放。
 
 ### 检查安装与运行状态
 
@@ -191,17 +183,24 @@ ld export-monitoring --output "$NEW_MONITOR_CONFIG"
 
 ## 升级及数据保护
 
-在原主机选「检查与更新 → 准备版本更新或复用已有代理」。也可使用 `update`，**默认预检后删除临时目录**。指定 `--download` 时向新的 `--assets` 目录下载，已核验的制品会保留。重复预检或确认时复用该目录，**不要再加 `--download`**。
+在原主机选「检查与更新 → 准备版本更新或复用已有代理」，复用按[精确标签](#按组件获取或检查更新)取得的制品目录，不在准备时改选最新组合。也可使用 `update`，**默认预检后删除临时目录**。以下取件使用上文填写的同一标签，`$NEW_FILES` 和 `$UPGRADE` 均为不同的新目录。示例假定已明确允许所选 RC，稳定组合省略 `--include-rc`。
 
 ```bash
-python3 LASDeploy/lasdeploy --assets "$NEW_FILES" update laslog --root "$LOG" --output "$UPGRADE" --download
-python3 LASDeploy/lasdeploy --assets "$NEW_FILES" update laslog --root "$LOG" --output "$UPGRADE" --confirm prepare
+python3 LASDeploy/lasdeploy --assets "${NEW_FILES:?请指定新的制品目录}" update laslog --root "$LOG" --output "$UPGRADE" --include-rc --download --tag "${COMBINATION_TAG:?请填写完整组合标签}"
 ```
 
-选择 RC 时加 `--include-rc`。不降级，不接受同版本制品变化。只有确认后才保留 `candidate/`、原配置的私有 `backup/` 和记录版本及摘要的 `prepared.json`。候选使用绝对路径，不要搬动。操作不会停服、加载镜像、改数据库或将候选标为已安装。备份可能含密钥，应加密保全。切换前重新核实现场未变化，单独备份数据与外部秘密。数据库发生不兼容变化后不能仅回退二进制。
+核对预检通过且目标版本与锁一致，决定保留候选后，再单独执行：
 
-- **网站**：适用于有本机记录、已初始化且作品卷已登记的站点。保留显式选项，其余采用新版默认值。新增必填项由向导询问，脚本用 `--answers` 补充；可指定新的 `web_root`。更名、删除或类型变更由新版组件转换；无法验证时停止。保留候选后阅读 `candidate/release/README.md`；缺少手册时看目标标签对应的发行指南。同版本只准备配置；跨版本按目标手册核实支持的起点与步骤，该版要求离线升级时须完成后再启动，不能用 `start` 代替迁移。切换前停写并阻断重连，核验业务库与私有卷的配对备份，单独保全密钥、外部秘密和最新独立台账，核对台账头和重放检查点。不要重新初始化或 `repair`；切换同批前后端后，先限制入口检查健康、迁移历史、存储标识、登录及撤销，再按[原站点的输入方式检查](#检查安装与运行状态)，将安装根设为 `$UPGRADE/candidate`，最后确认切换。
-- **已有 Velocity**：支持原版受信 JAR 和 format=1 配置；Java 25 离线预检用临时环境，不查真实授权。可显式选 `--domain`、`--waiting-server` 或 `--limbo`。确认后停代理、保全原 JAR 和 journal，只换新 JAR 和配置。不要复制目录覆盖、重置 journal 或从候选启动。用原凭据环境和原日志位置再次 preflight；切换域名前先核对网关归属。
+```bash
+python3 LASDeploy/lasdeploy --assets "${NEW_FILES:?请复用预检时的同一制品目录}" update laslog --root "$LOG" --output "$UPGRADE" --include-rc --confirm prepare
+```
+
+若已用同一账号按目标标签下载或导入 LASLOG，首条命令可省略 `--download` 与 `--tag`，填入那次取件登记的原目录，不能拿任意散件目录代替。确认准备复用预检的目录，不重复下载。不降级，不接受同版本制品变化。只有确认后才保留 `candidate/`、原配置的私有 `backup/` 和记录版本及摘要的 `prepared.json`，不要搬动。准备不会停服、加载镜像、改数据库或标记已安装；配置备份可能含密钥，应加密保全。
+
+- **网站**：使用有本机记录、已初始化且作品卷已登记的原站。保留显式选项，其余采用新版默认值；新增必填项可用 `--answers`，可指定新 `web_root`。无法核验配置时停止。
+  - 按 `candidate/release/README.md` 或目标 LASLOG [同版手册](installation.md#开始前)核实实际迁移历史、支持起点和所需步骤。同版本只准备配置；跨版本不等于必做迁移，也不能用 `start` 代替手册要求的离线步骤。不预配空库、不重新初始化或 `repair`。
+  - 切换前隔离入口、停写并阻断重连，核验[配对备份和最新台账](#备份与恢复)。按目标手册切换同批前后端并在限制入口下核对健康、数据和访问控制；再按[原站点的输入方式](#检查安装与运行状态)检查 `$UPGRADE/candidate`，最后确认切换。
+- **已有 Velocity**：支持原版受信 JAR 和 format=1 配置；用所选组合 `[runtime].velocity_java` 指定的 Java 做离线预检，不查真实授权。可显式选 `--domain`、`--waiting-server` 或 `--limbo`。确认后停代理、保全原 JAR 和 journal，只换新 JAR 和配置。不要复制目录覆盖、重置 journal 或从候选启动。用原凭据环境和原日志位置再次 preflight；切换域名前先核对网关归属。
 - **身份服务**：保留原 ZIP 和原安装目录。核验迁移前缀、签名身份和备份摘要，候选继续引用原配置、私钥和秘密；不重新登记或 bootstrap。预检不代替在隔离库做恢复演练。
 - **监控**：仅生成可比较的配置。手工合并自定义规则，保留原秘密，校验并重载后实测告警和恢复。
 
@@ -225,16 +224,16 @@ ld list
 
 不指定 `--confirm switched` 不更新记录。网站须运行对应镜像并挂载候选的配置和原作品卷，确认后 `candidate/` 就是新安装目录，不能移动。插件核对原位置的 JAR、配置和 journal 路径并执行离线预检，不证明 Velocity 已加载它。下次检查更新或准备升级时，网站使用新目录，插件仍用原代理目录。身份服务预检和监控导出不代表实例已切换，不使用此命令。
 
-以上角色都可加 `--confirm prepare` 保留文件；同版本需显式加 `--same-version`。旧包没有安装记录或配置描述时按原版指南处理。以下 `upgrade --check` 只核对历史制品（网站示例的原包为 `0.1.0-rc.1`），不证明该版本是目标发行支持的升级起点；以目标包的手册为准：
+以上角色都可加 `--confirm prepare` 保留文件；同版本需显式加 `--same-version`。旧包没有安装记录或配置描述时按[原版指南](installation.md)处理。以下 `upgrade --check` 仅核对目标组合 `previous` 指定的原始旧制品；若不匹配或目标锁未列出它，立即停止，不要修改锁绕过检查：
 
 ```bash
-ld upgrade laslog --check --previous "$ORIGINAL_RC1_ZIP"
+ld upgrade laslog --check --previous "$ORIGINAL_LASLOG_ZIP"
 ld upgrade plugin --check --previous "$ORIGINAL_STOCK_JAR"
 ld backup laslog --plan
 ld restore laslog --plan
 ```
 
-升级检查只接受清单中 `previous` 指定的已审原始制品，不自动切换。现有身份站点按包内步骤及 `sso_rc3_prepare.py upgrade-preflight` 处理，不因升级重建签名身份。
+`previous` 和检查通过都不授权从该版本升级，也不执行切换。升级路径由目标组件同版手册决定；现有身份站点不因升级重建签名身份。
 
 ### 备份与恢复
 
@@ -247,8 +246,8 @@ ld restore laslog --plan
 
 `--plan` 和 `--verify` 不安排任务、不删旧文件、不还原数据库。升级目录中的 `backup/` 只收原配置，不是数据库备份。
 
-- **网站**：停写，配对备份业务数据库与整个作品卷（含标记和 UUID），另行加密保全外置密钥及独立删除台账的最新状态、UUID、head 和连续 WAL。还原只在隔离的空目标演练，不将独立台账和业务库一同回档。按对应包的 `guide/recovery.md` 重放并运行 `recovery-check`。
-- **身份服务**：保全数据库、签名身份及 pepper；恢复按该 SSO 包的 `docs/zh-CN/recovery.md` 执行，恢复原 pepper、轮换签名密钥与安全代次，验证旧登录失效和消费方同步。升级预检与灾难恢复不是同一流程。
+- **网站**：停写后配对备份业务库与整个作品卷，独立保全最新删除台账及外置密钥，不把台账随业务库回档。仅在确认状态未变且旧版兼容时才成套切回；否则按对应 LASLOG 包的恢复手册，在新隔离目标成对恢复并用最新独立台账重放，核对通过后再开放。
+- **身份服务**：保全数据库、签名身份及外部秘密；按相应 LAS SSO 发行包的恢复手册恢复和验证，不以升级预检代替恢复演练。
 
 从隔离恢复到重新开放前，核实台账、最新安全代次、撤销进度、权限和存储完整性。验证失败时继续隔离；不能靠回退单个 JAR、重置游标或重签凭据恢复服务。
 
@@ -256,7 +255,7 @@ ld restore laslog --plan
 
 | 情况 | 处理 |
 | --- | --- |
-| 找不到稳定版或网络不通 | 明确选预发行组合，或带离线包到目标机。检查失败不代表已是最新。 |
+| 找不到稳定版或网络不通 | 不自动改用 RC；只有获准时才指定预发行标签，或导入已核对的同标签离线包。检查失败不代表已是最新。 |
 | 摘要不匹配或输入文件混用 | 停止，核对标签、来源和文件名，重新下载到新目录，不改校验值。 |
 | 已有站点没有记录或升级被拒绝 | 使用原安装账号和私有索引，核对原配置、密钥、卷和台账。不要重新初始化或 `repair`。 |
 | 准备完成但服务未变化 | 准备更新只生成候选。按组件指南核对备份、维护窗口、启动和健康检查，再切换入口。 |

@@ -198,7 +198,8 @@ def _lock(data):
     return lock
 
 
-def _acceptance(data, lock):
+def parse_acceptance(data, lock):
+    """Parse and validate the acceptance report against the recommendation."""
     report = _json(data)
     require(isinstance(report, dict), '发行验收报告无效。')
     runtime, database = report.get('runtime'), report.get('database')
@@ -213,6 +214,7 @@ def _acceptance(data, lock):
                                                                         ('ledgerFormat', lock['laslog']['ledger_format']),
                                                                         ('ledgerHead', 0), ('replayCheckpoint', 0))),
             '发行验收报告不完整或与推荐锁不符。')
+    return report
 
 
 def _api(path):
@@ -289,7 +291,7 @@ def recommended(*, include_rc=False, tag=None):
     lock = _lock(_metadata(assets, 'recommended.toml'))
     require(lock['suite'] == suite and row['prerelease'] == is_prerelease(lock),
             'GitHub 发行标记或预发布状态与推荐锁不符。')
-    _acceptance(_metadata(assets, REPORT), lock)
+    parse_acceptance(_metadata(assets, REPORT), lock)
     return lock
 
 
@@ -384,7 +386,7 @@ def offline(archive, sha256, role, directory):
             with ZipFile(source) as bundle:
                 members = _members(bundle)
                 lock = _lock(_member_metadata(bundle, members[LOCK_MEMBER]))
-                _acceptance(_member_metadata(bundle, members[REPORT]), lock)
+                parse_acceptance(_member_metadata(bundle, members[REPORT]), lock)
                 assets = lock['assets']
                 require({name for name in members if name.startswith('artifacts/')} ==
                         {'artifacts/' + entry['file'] for entry in assets.values()}, '离线 ZIP 的制品集合与推荐锁不符。')

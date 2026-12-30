@@ -110,6 +110,9 @@ jobs:
           printf '%s  delivery.zip\n' "${ARTIFACT_DIGEST#sha256:}" | sha256sum -c --strict
           package="LASDeploy-$SUITE-offline.zip"
           files=("$package" recommended.toml acceptance.json SHA256SUMS)
+          members=$(unzip -Z1 delivery.zip | LC_ALL=C sort) &&
+            [[ "$members" == "$(printf '%s\n' "${files[@]}" release-notes.md | LC_ALL=C sort)" ]] ||
+            stop 'Expected the four verified payloads and internal release-notes.md; review the acceptance artifact before publication.'
           for file in "${files[@]}"; do unzip -p delivery.zip "$file" > "$file"; done
           sha256sum "$package" acceptance.json recommended.toml | cmp SHA256SUMS -
           unzip -p "$package" LASDeploy/versions/candidate.toml | cmp recommended.toml -
@@ -118,10 +121,28 @@ jobs:
             .status == "passed" and .suite == $suite and .inputSha256 == $lock and .productionApproved == false
             and (.configuration | .handoff == true and .monitoring == true and .upgrade == true and .failureProtection == true)
             and (.runtime | .https and .gatewayDiscovery and .chromium and .oidc and .independentSessions and .revocationAck and .logout)' acceptance.json >/dev/null
+          # The final marker is replaced by links known only after the merge and publication run.
+          marker='<!-- LASDEPLOY_RELEASE_FOOTER -->'
+          unzip -p delivery.zip release-notes.md > accepted-notes.md
+          [[ $(wc -c < accepted-notes.md) -le 16384 && "$(tail -n 1 accepted-notes.md)" == "$marker" &&
+             "$(grep -Fc -- "$marker" accepted-notes.md)" == 1 ]] ||
+            stop 'Missing or invalid accepted release notes footer; no draft created.'
+          head -n -1 accepted-notes.md > release-notes.md
+          grep -q '[^[:space:]]' release-notes.md ||
+            stop 'Accepted release notes are empty; no draft created.'
+          [[ "$ACCEPTANCE_RUN" =~ ^[1-9][0-9]*$ && "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          base="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          download="$base/releases/download/$tag"
+          {
+            printf '[offline-zip]: %s/%s\n[checksums]: %s/SHA256SUMS\n' "$download" "$package" "$download"
+            printf '[recommended-lock]: %s/recommended.toml\n[acceptance-report]: %s/acceptance.json\n' "$download" "$download"
+            printf '[installation]: %s/blob/%s/docs/installation.md\n\n' "$base" "$tag"
+            printf 'Verify SHA256SUMS before installation. Acceptance: %s/actions/runs/%s. Publication: %s/actions/runs/%s. Not production deployment approval.\n' \
+              "$base" "$ACCEPTANCE_RUN" "$base" "$GITHUB_RUN_ID"
+          } >> release-notes.md
           current_main
           id=$(gh api "$repo/releases" -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" -f name="$tag" \
-            -f body="Verify SHA256SUMS before installation. Acceptance: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$ACCEPTANCE_RUN. Publication: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. Not production deployment approval." \
-            -F prerelease="$PRERELEASE" -F draft=true --jq .id) ||
+            -F body=@release-notes.md -F prerelease="$PRERELEASE" -F draft=true --jq .id) ||
             stop "Draft creation for $tag was not confirmed. Inspect the tag and Release before taking further action."
           [[ "$id" =~ ^[0-9]+$ ]] ||
             stop "Draft ID for $tag was not confirmed. Inspect the tag and Release before taking further action."
