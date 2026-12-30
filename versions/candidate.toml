@@ -1,4 +1,4 @@
-suite = "set-bcf61adf9c94a81f"
+suite = "set-3a063dd191170584"
 channel = "release-candidate"
 production_approved = false
 acceptance = []
@@ -15,11 +15,11 @@ verification = "https://github.com/LazyAlienServer/LASSO/releases/download/v0.1.
 verification_sha256 = "6f3d3497489f882ae0f9096f8ee5414e6e9449ba9e696e546c3749de831aa5f2"
 
 [laslog]
-version = "0.2.0-rc.1"
-commit = "659c722035c1841ba1a18c319728281d164f6259"
+version = "0.2.0-rc.2"
+commit = "ad3401ad2a10b263e61ff294b374b3f6214503af"
 schema = 105
 ledger_format = 3
-image_id = "sha256:1db8b5a468e8011764d6dca9fb21478119ed8a9c7523d6f8f5fa2bcfda3228dc"
+image_id = "sha256:363739d1b6d78582da27f66a8180df3acd4367584e2020f05872a7039eb248dc"
 
 [plugin]
 version = "1.1.0-rc.2"
@@ -55,19 +55,19 @@ url = "https://github.com/LazyAlienServer/LASSO/releases/download/v0.1.0-rc.3/la
 sha256 = "9e3321bdc6c1c21205dce1dfd924b8df99310534957690ca4b9bdf905203bdc3"
 
 [assets.laslog]
-file = "laslog-0.2.0-rc.1.zip"
-url = "https://github.com/LazyAlienServer/LASLOG/releases/download/v0.2.0-rc.1/laslog-0.2.0-rc.1.zip"
-sha256 = "02ab04fd05475a73c419f5b82d6f88ebb68bf52e3143cfb7883830bfea8b0aba"
+file = "laslog-0.2.0-rc.2.zip"
+url = "https://github.com/LazyAlienServer/LASLOG/releases/download/v0.2.0-rc.2/laslog-0.2.0-rc.2.zip"
+sha256 = "a55a8d12e8f6552a8bd80418b270d104d48a59259d609366b3aec2251f1dc41d"
 
 [assets.image]
-file = "laslog-0.2.0-rc.1.tar.gz"
-url = "https://github.com/LazyAlienServer/LASLOG/releases/download/v0.2.0-rc.1/laslog-0.2.0-rc.1.tar.gz"
-sha256 = "24ebb489572dbc9c43d006eceefc88d698ff384a7801a13c835b075f5208a1e9"
+file = "laslog-0.2.0-rc.2.tar.gz"
+url = "https://github.com/LazyAlienServer/LASLOG/releases/download/v0.2.0-rc.2/laslog-0.2.0-rc.2.tar.gz"
+sha256 = "479803e672e0cf7a9fdf75bf59660fe15865967aceca8241c5574b911f905b27"
 
 [assets.web]
-file = "laslog-web-0.2.0-rc.1.zip"
-url = "https://github.com/LazyAlienServer/LASLOG/releases/download/v0.2.0-rc.1/laslog-web-0.2.0-rc.1.zip"
-sha256 = "099374919feebf81bd091006d0929780c45823f880b04fe371bdd7939dfbd039"
+file = "laslog-web-0.2.0-rc.2.zip"
+url = "https://github.com/LazyAlienServer/LASLOG/releases/download/v0.2.0-rc.2/laslog-web-0.2.0-rc.2.zip"
+sha256 = "46a448e5ada2c4cddac8a79b1184a2d4fb363f181fb353c0377c395423bf453b"
 
 [assets.plugin]
 file = "LASVCPlugin-1.1.0-rc.2-stock-all.jar"
