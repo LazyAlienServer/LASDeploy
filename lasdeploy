@@ -79,6 +79,16 @@ def receipt(args, site):
     return data
 
 
+def plugin_doctor_receipt(data):
+    settings = data['settings']
+    minecraft = settings['minecraft']
+    require(type(minecraft['enabled']) is bool and type(minecraft['activity']) is bool,
+            '插件安装登记的 Minecraft 设置无效。')
+    # Keep the stored receipt intact. Activity is applied by the website, not the plugin.
+    return {**data, 'settings': {**settings, 'minecraft': {
+        key: value for key, value in minecraft.items() if key != 'activity'}}}
+
+
 def deploy(args, site):
     root, role = args.root, args.role
     outside_git(root)
@@ -148,7 +158,12 @@ def diagnose(args, module):
         args.confirmed_config = saved['confirmed_config']
     else:
         metadata = ('config_version', 'configured_at', 'source', 'guided')
-        require({k: v for k, v in saved.items() if k not in metadata} == receipt(args, site),
+        actual = {k: v for k, v in saved.items() if k not in metadata}
+        expected = receipt(args, site)
+        if role == 'plugin':
+            actual = plugin_doctor_receipt(actual)
+            expected = plugin_doctor_receipt(expected)
+        require(actual == expected,
                 '安装登记与所选站点不一致；请核对原账号、目录和原站点 TOML，不要重新初始化。')
     print('正在执行本机组件检查，不启停服务或更新登记。')
     try:

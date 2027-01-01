@@ -150,6 +150,8 @@ ld configure plugin --root "$PROXY"
 ld doctor plugin --root "$PROXY" --velocity "$VELOCITY_JAR" --limbo "$LIMBO_JAR"
 ```
 
+用站点文件检查已安装的插件时，站点名、网站域名和等候服必须与安装时一致。等候服名称区分大小写，留空表示使用 LimboAPI。只在网站开关活动统计，不需要重新配置插件。已确认切换的代理按确认时的配置摘要检查。
+
 `$PROXY/plugins/` 可交给全新 Velocity 实例。已存在的代理需停机并保留专属 journal、配置与凭据，不能把新目录覆盖到已有实例。外部等候模式未安装 LimboAPI 时省略 `--limbo`。预检不启动代理、不验证真实授权。启动后到 LASLOG 逐个绑定发现的端点，核对准入和实际到服。
 
 ## 监控
